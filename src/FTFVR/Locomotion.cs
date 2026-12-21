@@ -1,0 +1,286 @@
+// Turning, stick movement in the look direction, and room-scale walking for the walking player
+// (Episode 1: FirstPersonAIO, Episode 2: FirstPersonController), plus turning for the seated rigs (sofa / bed / car...).
+using System.Reflection;
+using HarmonyLib;
+using UnityEngine;
+using UnityEngine.XR;
+
+namespace FTFVR
+{
+    internal static class Locomotion
+    {
+        public static FirstPersonAIO Player;   // Ep1 walking player seen this frame (set by the Update prefix)
+        public static Transform Body;          // walking player's body (either game)
+        public static Camera BodyCam;          // its camera
+        private static Behaviour bodyScript;
+        private static int playerFrame = -10;
+        private static readonly FieldInfo fFollow = AccessTools.Field(typeof(FirstPersonAIO), "followAngles");
+        private static readonly FieldInfo fController = AccessTools.Field(typeof(FirstPersonAIO), "controllerPauseState");
+
+        private static int turnFrame = -1;
+        private static float turnDelta;
+        private static bool snapArmed = true;
+
+        private static float nextMoveLog;
+        private static Transform headJoint;
+        private static Vector3 headBase;
+        private static bool haveHeadBase;
+
+        public static bool PlayerActive
+        {
+            get { return bodyScript != null && Time.frameCount - playerFrame <= 1 && bodyScript.isActiveAndEnabled; }
+        }
+
+        // degrees to turn this frame (computed once per frame)
+        public static float TurnDelta()
+        {
+            if (turnFrame == Time.frameCount) return turnDelta;
+            turnFrame = Time.frameCount;
+            turnDelta = 0f;
+            float x = VRUI.Hovering ? 0f : VRControllers.Right.Stick.x;   // pointing at a menu: the right stick scrolls instead
+            if (Plugin.CfgSnapTurn.Value)
+            {
+                if (snapArmed && Mathf.Abs(x) > 0.75f)
+                {
+                    turnDelta = Mathf.Sign(x) * Plugin.CfgSnapAngle.Value;
+                    snapArmed = false;
+                }
+                else if (Mathf.Abs(x) < 0.35f) snapArmed = true;
+            }
+            else if (Mathf.Abs(x) > 0.15f)
+            {
+                float v = (Mathf.Abs(x) - 0.15f) / 0.85f * Mathf.Sign(x);
+                turnDelta = v * Plugin.CfgSmoothTurnSpeed.Value * Time.deltaTime;
+            }
+            return turnDelta;
+        }
+
+        public static void Update()
+        {
+            // left stick -> "Horizontal" / "Vertical", turned from the look direction into the body's frame
+            Vector2 s = VRControllers.Left.Stick;
+            if (s.magnitude < 0.12f) s = Vector2.zero;
+            Vector3 v = new Vector3(s.x, 0f, s.y);
+            Camera cam = VRRig.Cam;
+            if (cam != null && PlayerActive)
+            {
+                // direction straight from tracking (the camera transform may not be updated yet at this point)
+                string mode = Plugin.CfgMoveDirection.Value;
+                Quaternion local = Quaternion.identity;
+                bool use = true;
+                if (string.Equals(mode, "LeftHand", System.StringComparison.OrdinalIgnoreCase)) local = InputTracking.GetLocalRotation(XRNode.LeftHand);
+                else if (string.Equals(mode, "Body", System.StringComparison.OrdinalIgnoreCase)) use = false;
+                else local = InputTracking.GetLocalRotation(XRNode.Head);
+                if (use)
+                {
+                    Transform space = cam.transform.parent;
+                    Vector3 worldF = (space != null ? space.rotation : Quaternion.identity) * (local * Vector3.forward);
+                    Vector3 f = Body.InverseTransformDirection(worldF);
+                    f.y = 0f;
+                    if (f.sqrMagnitude > 1e-4f) v = Quaternion.LookRotation(f.normalized, Vector3.up) * v;
+                }
+                if (Plugin.CfgLogMove.Value && v.sqrMagnitude > 0.01f && Time.unscaledTime >= nextMoveLog)
+                {
+                    nextMoveLog = Time.unscaledTime + 1f;
+                    Plugin.Log.LogInfo("Move: stick " + s.ToString("F2") + " -> body-local " + v.ToString("F2") + " body yaw " + Body.eulerAngles.y.ToString("F0")
+                        + " cam yaw " + cam.transform.eulerAngles.y.ToString("F0") + " head local yaw " + InputTracking.GetLocalRotation(XRNode.Head).eulerAngles.y.ToString("F0"));
+                }
+            }
+            InputShim.Move = new Vector2(v.x, v.z);
+            InputShim.MouseX = 0f;
+
+            // seated rigs: their look scripts are switched off in VR (Patches), turn the rig body here
+            if (!PlayerActive && cam != null)
+            {
+                float d = TurnDelta();
+                if (d != 0f)
+                {
+                    // walking player switched off for a moment (conversation, vending machine): turn its body
+                    if (bodyScript != null && Body != null && cam.transform.IsChildOf(Body)) Body.rotation = Quaternion.Euler(0f, d, 0f) * Body.rotation;
+                    else if (VRRig.Space != null) RotateAroundHead(VRRig.Space, d);
+                }
+            }
+        }
+
+        private static void RotateAroundHead(Transform t, float degrees)
+        {
+            Vector3 pivot = VRRig.Cam.transform.position;
+            t.RotateAround(pivot, Vector3.up, degrees);
+        }
+
+        // ---------------------------------------------------------------- FirstPersonAIO hooks
+
+        private static Vector3 turnPivot;
+        private static bool turnPending;
+
+        public static void BeforePlayerUpdate(FirstPersonAIO p)
+        {
+            Player = p;
+            Body = p.transform;
+            BodyCam = p.playerCamera;
+            bodyScript = p;
+            playerFrame = Time.frameCount;
+            if (!VRMod.Active) return;
+            Vector3 follow = (Vector3)fFollow.GetValue(p);
+            if (!Plugin.CfgMousePitch.Value)
+            {
+                p.targetAngles.x = 0f;
+                follow.x = 0f;
+            }
+            float d = p.enableCameraMovement ? TurnDelta() : 0f;
+            if (d != 0f)
+            {
+                p.targetAngles.y += d;
+                follow.y += d;
+                if (VRRig.Cam != null) { turnPivot = VRRig.Cam.transform.position; turnPending = true; }
+            }
+            fFollow.SetValue(p, follow);
+        }
+
+        public static void AfterPlayerUpdate(FirstPersonAIO p)
+        {
+            if (!VRMod.Active) return;
+            if (turnPending && VRRig.Cam != null)
+            {
+                // the body turned around its centre: move it so the head stays where it was
+                turnPending = false;
+                Vector3 shift = turnPivot - VRRig.Cam.transform.position;
+                shift.y = 0f;
+                if (shift.sqrMagnitude > 1e-8f) MoveBody(p, shift, false);
+            }
+        }
+
+        // ---------------------------------------------------------------- room scale
+
+        public static void LateUpdate()
+        {
+#if XRSDK
+            if (Fpc != null) { FpcRoomScale(); return; }
+#endif
+            if (!Plugin.CfgRoomScale.Value || !PlayerActive || Player == null) return;
+            FirstPersonAIO p = Player;
+            Camera cam = VRRig.Cam;
+            if (cam == null || p.playerCamera != cam || p.head == null) return;
+            if (cam.transform.parent != p.head) return;
+            if (!p.playerCanMove || (bool)fController.GetValue(p)) return;
+            if (Time.timeScale <= 0f) return;
+            if (headJoint != p.head)
+            {
+                headJoint = p.head;
+                headBase = headJoint.localPosition;
+                haveHeadBase = true;
+            }
+            // where the head joint would be without our shift
+            Vector3 basePos = headJoint.parent != null ? headJoint.parent.TransformPoint(headBase) : headBase;
+            Vector3 want = cam.transform.position - basePos;
+            want.y = 0f;
+            float dist = want.magnitude;
+            float dead = Mathf.Max(0f, Plugin.CfgRoomScaleDeadzone.Value);
+            if (dist <= dead + 0.001f) return;
+            want *= (dist - dead) / dist;
+            float maxStep = 3f * Mathf.Max(Time.unscaledDeltaTime, 1f / 90f);
+            if (want.magnitude > maxStep) want = want.normalized * maxStep;
+            MoveBody(p, want, true);
+        }
+
+        // Moves the player's rigidbody (walls stop it). keepView: shift the head joint back so the view doesn't move.
+        private static void MoveBody(FirstPersonAIO p, Vector3 delta, bool keepView)
+        {
+            Rigidbody rb = p.fps_Rigidbody;
+            float len = delta.magnitude;
+            if (len < 1e-5f) return;
+            Vector3 dir = delta / len;
+            float allowed = len;
+            RaycastHit hit;
+            if (rb != null && rb.SweepTest(dir, out hit, len + 0.02f, QueryTriggerInteraction.Ignore))
+                allowed = Mathf.Max(0f, hit.distance - 0.02f);
+            if (allowed <= 1e-5f) return;
+            Vector3 moved = dir * allowed;
+            p.transform.position += moved;
+            if (rb != null) rb.position = p.transform.position;
+            if (keepView && p.head != null) p.head.position -= moved;
+        }
+
+        public static void OnRecenter()
+        {
+            if (haveHeadBase && headJoint != null) headJoint.localPosition = headBase;
+        }
+    #if XRSDK
+        // ---------------------------------------------------------------- Episode 2: FirstPersonController (CharacterController)
+
+        public static FirstPersonController Fpc;
+        private static readonly FieldInfo fFpcCam = AccessTools.Field(typeof(FirstPersonController), "playerCamera");
+        private static readonly FieldInfo fFpcCC = AccessTools.Field(typeof(FirstPersonController), "characterController");
+        private static readonly FieldInfo fFpcPhone = AccessTools.Field(typeof(FirstPersonController), "escPhoneManager");
+        private static readonly FieldInfo fFpcRotZ = AccessTools.Field(typeof(FirstPersonController), "rotationZ");
+        private static readonly FieldInfo fFpcBob = AccessTools.Field(typeof(FirstPersonController), "canUseHeadBop");
+        private static readonly FieldInfo fFpcSway = AccessTools.Field(typeof(FirstPersonController), "canCameraSway");
+        private static readonly FieldInfo fFpcZoom = AccessTools.Field(typeof(FirstPersonController), "canZoomIn");
+        private static bool fpcLogged;
+
+        private static bool FpcCanMove(FirstPersonController p)
+        {
+            if (!p.CanMove) return false;
+            escPhone ph = fFpcPhone != null ? fFpcPhone.GetValue(p) as escPhone : null;
+            return ph == null || !ph.isPaused;
+        }
+
+        public static void BeforeFpcUpdate(FirstPersonController p)
+        {
+            Fpc = p;
+            Body = p.transform;
+            BodyCam = fFpcCam.GetValue(p) as Camera;
+            bodyScript = p;
+            playerFrame = Time.frameCount;
+            if (!VRMod.Active) return;
+            if (!fpcLogged)
+            {
+                fpcLogged = true;
+                Plugin.Log.LogInfo("Player " + Plugin.Path(p.transform) + " (FirstPersonController), camera " + (BodyCam != null ? Plugin.Path(BodyCam.transform) : "none"));
+            }
+            // no head bob / camera roll / zoom: the headset owns the camera
+            if (Plugin.CfgNoHeadBob.Value) { fFpcBob.SetValue(p, false); fFpcSway.SetValue(p, false); }
+            fFpcZoom.SetValue(p, false);
+            fFpcRotZ.SetValue(p, 0f);
+            if (!Plugin.CfgMousePitch.Value) p.rotationX = 0f;
+
+            float d = FpcCanMove(p) ? TurnDelta() : 0f;
+            if (d != 0f && VRRig.Cam != null && BodyCam == VRRig.Cam)
+            {
+                // turn the body, then move it so the head stays where it was
+                Vector3 pivot = VRRig.Cam.transform.position;
+                p.transform.rotation = Quaternion.Euler(0f, d, 0f) * p.transform.rotation;
+                Vector3 shift = pivot - VRRig.Cam.transform.position;
+                shift.y = 0f;
+                CharacterController cc = fFpcCC.GetValue(p) as CharacterController;
+                if (cc != null && cc.enabled && shift.sqrMagnitude > 1e-8f) cc.Move(shift);
+            }
+        }
+
+        // room scale: the body follows the headset (CharacterController.Move = walls stop it); the view is kept in place
+        private static void FpcRoomScale()
+        {
+            FirstPersonController p = Fpc;
+            if (!Plugin.CfgRoomScale.Value || !PlayerActive || !FpcCanMove(p)) return;
+            Camera cam = VRRig.Cam;
+            if (cam == null || BodyCam != cam || cam.transform.parent == null) return;
+            CharacterController cc = fFpcCC.GetValue(p) as CharacterController;
+            if (cc == null || !cc.enabled) return;
+            Transform sp = cam.transform.parent;
+            Vector3 want = sp.TransformVector(VRRig.Shift + VRRig.TrackedHeadPosition());
+            want.y = 0f;
+            float dist = want.magnitude;
+            float dead = Mathf.Max(0f, Plugin.CfgRoomScaleDeadzone.Value);
+            if (dist <= dead + 0.001f) return;
+            want *= (dist - dead) / dist;
+            float maxStep = 3f * Mathf.Max(Time.unscaledDeltaTime, 1f / 90f);
+            if (want.magnitude > maxStep) want = want.normalized * maxStep;
+            Vector3 before = p.transform.position;
+            cc.Move(want);
+            Vector3 moved = p.transform.position - before;
+            moved.y = 0f;
+            if (moved.sqrMagnitude > 1e-10f) VRRig.Shift -= sp.InverseTransformVector(moved);
+        }
+#endif
+    }
+}

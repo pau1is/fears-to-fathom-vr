@@ -1,0 +1,635 @@
+// Screen-space UI in VR.
+//  * Every screen-space root canvas is switched to world space and kept on a "HUD" plane in front of the eyes.
+//  * A second stereo camera (same tracking as the game camera) draws only the UI layer on top, so walls never hide it.
+//  * The game fades with full-screen black Images ("blackPanel"): their opacity drives a full-view fade in front of the eyes.
+//  * UI buttons / scroll bars are used with the right controller (pointer camera on the hand + EventSystem input override).
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using UnityEngine;
+using UnityEngine.EventSystems;
+using UnityEngine.UI;
+using UnityEngine.XR;
+
+namespace FTFVR
+{
+    internal static class VRUI
+    {
+        public const int UILayer = 5;
+        private static Camera uiCam, pointerCam;
+        private static Transform hudAnchor;
+        private static Renderer fade;
+        private static Material fadeMat;
+        private static Camera ownerCam;
+
+        private class Converted
+        {
+            public Canvas Canvas;
+            public RectTransform Rect;
+            public Vector2 Size;
+            public int Order;
+        }
+        private static int convertedCount;
+        private static readonly List<Converted> canvases = new List<Converted>();
+        private static readonly HashSet<int> seen = new HashSet<int>();
+        private static readonly List<Image> fadeImages = new List<Image>();
+        private static readonly List<Transform> hidden = new List<Transform>();
+        private static float nextScan;
+        private static bool hudPlaced, hudMoving;
+        private static Vector3 hudPos;
+        private static Quaternion hudRot;
+        private static readonly HashSet<int> camsFixed = new HashSet<int>();
+        private static string[] hideNames = new string[0];
+        private static string hideRaw;
+
+        public static void Init()
+        {
+            Application.onBeforeRender += OnBeforeRender;
+        }
+
+        public static void Update()
+        {
+            Camera cam = VRRig.Cam;
+            if (cam == null) return;
+            if (ownerCam != cam || uiCam == null || hudAnchor == null || pointerCam == null) Setup(cam);
+            if (Time.unscaledTime >= nextScan)
+            {
+                nextScan = Time.unscaledTime + 0.5f;
+                Scan();
+                if (textResApplied != Plugin.CfgTextResolution.Value)
+                {
+                    textResApplied = Plugin.CfgTextResolution.Value;
+                    foreach (Converted cv in canvases) if (cv.Canvas != null) SetTextResolution(cv.Canvas, cv.Size);
+                }
+            }
+            SetupEvents();
+            UpdatePointer();
+            // the game window usually isn't focused while you're in the headset: don't let the EventSystem ignore the controller
+            if (eventSystem != null && fHasFocus != null) fHasFocus.SetValue(eventSystem, true);
+        }
+
+        // The EventSystem "mouse": a (non-rendering) camera at the head, the mouse = where the right hand's ray hits a HUD canvas
+        // on that camera's screen. Moving the hand moves the mouse, so clicks, drags and scrolls all work.
+        internal static bool Hovering;
+        internal static float HoverDistance = -1f;   // along the right hand's ray, only over something usable
+        private static readonly List<RaycastResult> uiHits = new List<RaycastResult>();
+        private static PointerEventData probe;
+        private static EventSystem probeOwner;
+        private static bool captured;            // trigger went down over a usable element: follow the ray until release
+        private static Plane capturePlane;
+        internal static Vector2 PointerScreen = new Vector2(-1000f, -1000f);
+        private static bool unlockedCursor;
+        private static CursorLockMode savedLock;
+        private static bool savedVisible;
+
+        private static void UpdatePointer()
+        {
+            Vector3 hp; Quaternion hr;
+            Hovering = false;
+            HoverDistance = -1f;
+            if (pointerCam != null && VRRig.HeadPose(out hp, out hr))
+            {
+                pointerCam.transform.SetPositionAndRotation(hp, hr);
+                if (VRAim.Use && captured)
+                {
+                    // dragging: keep following the ray on the panel's plane, even off the element / panel
+                    Ray ray = VRAim.Current;
+                    float d;
+                    if (VRControllers.Get(VRButton.RightTrigger) && capturePlane.Raycast(ray, out d) && d > 0f)
+                    {
+                        Vector3 sp = pointerCam.WorldToScreenPoint(ray.GetPoint(d));
+                        if (sp.z > 0f) PointerScreen = new Vector2(sp.x, sp.y);
+                        Hovering = true;
+                        HoverDistance = d;
+                    }
+                    else captured = false;
+                }
+                if (VRAim.Use && !captured)
+                {
+                    Ray ray = VRAim.Current;
+                    float d = RayHit(ray);
+                    if (d > 0f)
+                    {
+                        Vector3 sp = pointerCam.WorldToScreenPoint(ray.GetPoint(d));
+                        if (sp.z > 0f)
+                        {
+                            PointerScreen = new Vector2(sp.x, sp.y);
+                            // the HUD planes (subtitles, intro...) are mostly empty: only count it when there is a
+                            // button / list / slider under the pointer
+                            if (OverUsable(PointerScreen))
+                            {
+                                Hovering = true;
+                                HoverDistance = d;
+                                if (VRControllers.Down(VRButton.RightTrigger))
+                                {
+                                    captured = true;
+                                    capturePlane = new Plane(hudAnchor.forward, ray.GetPoint(d));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (!Hovering) PointerScreen = new Vector2(-1000f, -1000f);
+            // a locked cursor makes Unity's UI ignore the pointer: unlock it while the hand points at a menu
+            if (Hovering && Cursor.lockState != CursorLockMode.None)
+            {
+                if (!unlockedCursor) { savedLock = Cursor.lockState; savedVisible = Cursor.visible; unlockedCursor = true; }
+                Cursor.lockState = CursorLockMode.None;
+            }
+            else if (!Hovering && unlockedCursor)
+            {
+                unlockedCursor = false;
+                Cursor.lockState = savedLock;
+                Cursor.visible = savedVisible;
+            }
+        }
+
+        private static bool OverUsable(Vector2 screen)
+        {
+            EventSystem es = EventSystem.current;
+            if (es == null) return false;
+            if (probe == null || probeOwner != es) { probe = new PointerEventData(es); probeOwner = es; }
+            probe.Reset();
+            probe.position = screen;
+            uiHits.Clear();
+            es.RaycastAll(probe, uiHits);
+            foreach (RaycastResult r in uiHits)
+            {
+                GameObject g = r.gameObject;
+                if (g == null) continue;
+                if (ExecuteEvents.GetEventHandler<IPointerClickHandler>(g) != null || ExecuteEvents.GetEventHandler<IPointerDownHandler>(g) != null
+                    || ExecuteEvents.GetEventHandler<IScrollHandler>(g) != null || ExecuteEvents.GetEventHandler<IDragHandler>(g) != null)
+                    return true;
+            }
+            return false;
+        }
+
+        private static readonly FieldInfo fHasFocus = typeof(EventSystem).GetField("m_HasFocus", BindingFlags.Instance | BindingFlags.NonPublic);
+
+        public static void LateUpdate()
+        {
+            if (uiCam == null) return;
+            FollowHead();
+            PlaceCanvases();
+            float a = 0f;
+            for (int i = fadeImages.Count - 1; i >= 0; i--)
+            {
+                Image im = fadeImages[i];
+                if (im == null) { fadeImages.RemoveAt(i); continue; }
+                if (!im.isActiveAndEnabled) continue;
+                float al = im.color.a * im.canvasRenderer.GetAlpha();
+                CanvasGroup g = im.GetComponentInParent<CanvasGroup>();
+                if (g != null) al *= g.alpha;
+                a = Mathf.Max(a, al);
+            }
+            if (fade != null)
+            {
+                fade.enabled = a > 0.003f;
+                fadeMat.color = new Color(0f, 0f, 0f, a);
+            }
+            VRRig.CaptureGameDot();   // read the game's crosshair state before hiding it
+            for (int i = hidden.Count - 1; i >= 0; i--)
+            {
+                if (hidden[i] == null) { hidden.RemoveAt(i); continue; }
+                hidden[i].localScale = Vector3.zero;
+                foreach (Graphic g in hidden[i].GetComponents<Graphic>()) g.enabled = false;
+            }
+        }
+
+        private static void OnBeforeRender()
+        {
+            try { if (VRMod.Active && uiCam != null) PlaceCanvases(); }
+            catch (Exception) { }
+        }
+
+        // ---------------------------------------------------------------- cameras
+
+        private static void Setup(Camera cam)
+        {
+            ownerCam = cam;
+            if (uiCam == null)
+            {
+                GameObject g = new GameObject("FTFVR_UICamera");
+                UnityEngine.Object.DontDestroyOnLoad(g);
+                uiCam = g.AddComponent<Camera>();
+                uiCam.clearFlags = CameraClearFlags.Depth;
+                uiCam.cullingMask = 1 << UILayer;
+                uiCam.nearClipPlane = 0.01f;
+                uiCam.farClipPlane = 10f;
+                uiCam.stereoTargetEye = StereoTargetEyeMask.Both;
+                uiCam.useOcclusionCulling = false;
+                uiCam.allowHDR = false;
+                uiCam.allowMSAA = false;
+
+
+                GameObject f = GameObject.CreatePrimitive(PrimitiveType.Quad);
+                f.name = "Fade";
+                UnityEngine.Object.Destroy(f.GetComponent<Collider>());
+                f.layer = UILayer;
+                f.transform.SetParent(g.transform, false);
+                f.transform.localPosition = new Vector3(0f, 0f, 0.05f);
+                f.transform.localScale = new Vector3(1f, 1f, 1f);
+                fade = f.GetComponent<Renderer>();
+                fade.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                fade.receiveShadows = false;
+                fadeMat = new Material(Shader.Find("Hidden/Internal-Colored"));
+                fadeMat.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
+                fadeMat.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+                fadeMat.SetInt("_Cull", (int)UnityEngine.Rendering.CullMode.Off);
+                fadeMat.SetInt("_ZWrite", 0);
+                fadeMat.SetInt("_ZTest", (int)UnityEngine.Rendering.CompareFunction.Always);
+                fadeMat.renderQueue = 5000;
+                fadeMat.color = new Color(0, 0, 0, 0);
+                fade.material = fadeMat;
+                fade.enabled = false;
+
+                GameObject p = new GameObject("FTFVR_PointerCamera");
+                UnityEngine.Object.DontDestroyOnLoad(p);
+                pointerCam = p.AddComponent<Camera>();
+                pointerCam.enabled = false;
+                pointerCam.stereoTargetEye = StereoTargetEyeMask.None;
+                pointerCam.fieldOfView = 120f;
+                pointerCam.nearClipPlane = 0.01f;
+                pointerCam.farClipPlane = 20f;
+                pointerCam.cullingMask = 0;
+            }
+            if (hudAnchor == null) hudAnchor = new GameObject("FTFVR_HUD").transform;
+            if (pointerCam == null)
+            {
+                pointerCam = new GameObject("FTFVR_PointerCamera").AddComponent<Camera>();
+                pointerCam.enabled = false;
+                pointerCam.stereoTargetEye = StereoTargetEyeMask.None;
+                pointerCam.fieldOfView = 120f;
+                pointerCam.nearClipPlane = 0.01f;
+                pointerCam.farClipPlane = 20f;
+                pointerCam.cullingMask = 0;
+                UnityEngine.Object.DontDestroyOnLoad(pointerCam.gameObject);
+                foreach (Converted cv in canvases) if (cv.Canvas != null) cv.Canvas.worldCamera = pointerCam;
+            }
+            // sibling of the game camera = gets exactly the same head tracking
+            uiCam.transform.SetParent(cam.transform.parent, false);
+            hudAnchor.SetParent(cam.transform.parent, false);
+            hudPlaced = false;
+            uiCam.depth = cam.depth + 1;
+            XRDevice.DisableAutoXRCameraTracking(uiCam, true);
+            cam.cullingMask &= ~(1 << UILayer);
+            Plugin.Log.LogInfo("UI camera attached next to " + Plugin.Path(cam.transform));
+        }
+
+        // ---------------------------------------------------------------- canvases
+
+        private static void Scan()
+        {
+            if (hideRaw != Plugin.CfgHideUI.Value)
+            {
+                hideRaw = Plugin.CfgHideUI.Value;
+                hideNames = Array.ConvertAll(hideRaw.Split(','), s => s.Trim());
+                seen.Clear();
+            }
+            foreach (Canvas c in UnityEngine.Object.FindObjectsOfType<Canvas>())
+            {
+                if (c == null || !c.isRootCanvas) continue;
+                if (seen.Contains(c.GetInstanceID())) continue;
+                seen.Add(c.GetInstanceID());
+                if (c.renderMode != RenderMode.WorldSpace) Convert(c);
+                FindFadesAndHidden(c.transform);
+            }
+            // UI created later (phone messages...) may come in on another layer: the game camera would draw it with its
+            // post effects (noise / flicker) instead of the UI camera
+            foreach (Converted cv in canvases)
+            {
+                if (cv.Canvas == null || !cv.Canvas.isActiveAndEnabled) continue;
+                int moved = 0;
+                foreach (Transform t in cv.Canvas.GetComponentsInChildren<Transform>(true))
+                    if (t.gameObject.layer != UILayer) { t.gameObject.layer = UILayer; moved++; }
+                if (moved > 0) ReplaceScreenEffects(cv.Canvas.transform);
+                if (moved > 0 && Plugin.CfgDumpUI.Value) Plugin.Log.LogInfo("UI: " + moved + " objects of " + cv.Canvas.name + " moved to the UI layer");
+                if (Plugin.CfgDumpUI.Value && dumped.Add(cv.Canvas.GetInstanceID())) Dump(cv.Canvas);
+            }
+            foreach (Camera c in Camera.allCameras)
+            {
+                if (c == uiCam || c == pointerCam || c.targetTexture != null) continue;
+                if ((c.cullingMask & (1 << UILayer)) != 0)
+                {
+                    c.cullingMask &= ~(1 << UILayer);
+                    if (camsFixed.Add(c.GetInstanceID()))
+                        Plugin.Log.LogInfo("UI: camera " + Plugin.Path(c.transform) + " (depth " + c.depth + ", eye " + c.stereoTargetEye + ") no longer draws the UI layer");
+                }
+            }
+
+        }
+
+        private static void Convert(Canvas c)
+        {
+            RectTransform rt = c.GetComponent<RectTransform>();
+            Vector2 size = ScreenLayoutSize(c.GetComponent<CanvasScaler>());
+            // panels parked outside the screen (slide-in menus) must stay invisible: clip to the canvas
+            if (c.GetComponent<RectMask2D>() == null) c.gameObject.AddComponent<RectMask2D>();
+            ReplaceSoftMasks(c.transform);
+            ReplaceScreenEffects(c.transform);
+            string was = c.renderMode.ToString();
+            c.renderMode = RenderMode.WorldSpace;
+            c.worldCamera = pointerCam;
+            rt.sizeDelta = size;
+            rt.pivot = new Vector2(0.5f, 0.5f);
+            SetLayer(c.transform, UILayer);
+            // canvases on the same plane with the same sorting order are drawn in a random order each frame (flicker):
+            // make the order unique (game order first, then conversion order)
+            int order = c.sortingOrder * 64 + (convertedCount++ % 64);
+            c.sortingOrder = order;
+            canvases.Add(new Converted { Canvas = c, Rect = rt, Size = size, Order = order });
+            SetTextResolution(c, size);
+            Plugin.Log.LogInfo("UI: " + Plugin.Path(c.transform) + " " + was + " -> HUD (" + size.x + "x" + size.y + ", order " + c.sortingOrder + ")");
+        }
+
+        // A world-space canvas draws (non-TextMeshPro) text glyphs at 1 pixel per canvas unit: blurry when the HUD is
+        // bigger in the headset than the layout size (e.g. 800x450 canvases). Render them at a higher density.
+        private static void SetTextResolution(Canvas c, Vector2 size)
+        {
+            CanvasScaler sc = c.GetComponent<CanvasScaler>();
+            if (sc == null) sc = c.gameObject.AddComponent<CanvasScaler>();
+            float dpu = Mathf.Clamp(Plugin.CfgTextResolution.Value / Mathf.Max(size.x, 1f), 1f, 6f);
+            sc.dynamicPixelsPerUnit = dpu;
+            c.scaleFactor = 1f;
+        }
+
+        private static float textResApplied;
+
+        // The size the canvas would have on a 1920x1080 screen (what the game was laid out for), like CanvasScaler computes it.
+        private static Vector2 ScreenLayoutSize(CanvasScaler sc)
+        {
+            Vector2 screen = new Vector2(1920f, 1080f);
+            if (sc == null) return screen;
+            float f = 1f;
+            if (sc.uiScaleMode == CanvasScaler.ScaleMode.ScaleWithScreenSize && sc.referenceResolution.x > 1f && sc.referenceResolution.y > 1f)
+            {
+                float lw = Mathf.Log(screen.x / sc.referenceResolution.x, 2f), lh = Mathf.Log(screen.y / sc.referenceResolution.y, 2f);
+                switch (sc.screenMatchMode)
+                {
+                    case CanvasScaler.ScreenMatchMode.Expand: f = Mathf.Min(screen.x / sc.referenceResolution.x, screen.y / sc.referenceResolution.y); break;
+                    case CanvasScaler.ScreenMatchMode.Shrink: f = Mathf.Max(screen.x / sc.referenceResolution.x, screen.y / sc.referenceResolution.y); break;
+                    default: f = Mathf.Pow(2f, Mathf.Lerp(lw, lh, sc.matchWidthOrHeight)); break;
+                }
+            }
+            else if (sc.uiScaleMode == CanvasScaler.ScaleMode.ConstantPixelSize) f = sc.scaleFactor;
+            if (f <= 0.0001f) f = 1f;
+            return screen / f;
+        }
+
+        // SoftMask (asset used by the phone UI) works in screen space and smears in VR: use a plain rectangular mask instead
+        private static void ReplaceSoftMasks(Transform root)
+        {
+            foreach (SoftMasking.SoftMask m in root.GetComponentsInChildren<SoftMasking.SoftMask>(true))
+            {
+                m.enabled = false;
+                if (m.GetComponent<RectMask2D>() == null && m.GetComponent<Mask>() == null) m.gameObject.AddComponent<RectMask2D>();
+                Plugin.Log.LogInfo("UI: SoftMask -> RectMask2D on " + Plugin.Path(m.transform));
+            }
+        }
+
+        private static readonly HashSet<int> dumped = new HashSet<int>();
+
+        private static void Dump(Canvas c)
+        {
+            int n = 0;
+            Plugin.Log.LogInfo("UI dump of " + Plugin.Path(c.transform) + ":");
+            foreach (Transform t in c.GetComponentsInChildren<Transform>(true))
+            {
+                if (++n > 250) { Plugin.Log.LogInfo("  ..."); break; }
+                string comps = "";
+                foreach (Component k in t.GetComponents<Component>())
+                {
+                    if (k == null || k is Transform || k is CanvasRenderer) continue;
+                    comps += k.GetType().Name;
+                    Graphic g = k as Graphic;
+                    if (g != null) comps += "[" + (g.enabled ? "" : "off ") + (g.material != null && g.material.shader != null ? g.material.shader.name : "-") + " a=" + g.color.a.ToString("F2") + "]";
+                    Canvas cc = k as Canvas;
+                    if (cc != null) comps += "[" + cc.renderMode + " ord " + cc.sortingOrder + (cc.overrideSorting ? " override" : "") + "]";
+                    Behaviour b = k as Behaviour;
+                    if (b != null && g == null && !b.enabled) comps += "(off)";
+                    comps += " ";
+                }
+                Plugin.Log.LogInfo("  " + (t.gameObject.activeInHierarchy ? "" : "(inactive) ") + Plugin.Path(t) + " L" + t.gameObject.layer + " " + comps);
+            }
+        }
+
+        // Background blur behind the phone grabs the screen (GrabPass): in VR it shows a flickering smeared copy of the view.
+        // Use a plain dark see-through panel instead.
+        private static void ReplaceScreenEffects(Transform root)
+        {
+            foreach (Graphic g in root.GetComponentsInChildren<Graphic>(true))
+            {
+                Material m = g.material;
+                string sh = m != null && m.shader != null ? m.shader.name : "";
+                if (sh.IndexOf("Grab", StringComparison.OrdinalIgnoreCase) < 0 && sh.IndexOf("Blur", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                g.material = null;
+                g.color = new Color(0f, 0f, 0f, Mathf.Clamp01(Plugin.CfgBlurDim.Value));
+                Plugin.Log.LogInfo("UI: screen blur (" + sh + ") -> dark panel on " + Plugin.Path(g.transform));
+            }
+        }
+
+        private static void SetLayer(Transform t, int layer)
+        {
+            t.gameObject.layer = layer;
+            for (int i = 0; i < t.childCount; i++) SetLayer(t.GetChild(i), layer);
+        }
+
+        private static void FindFadesAndHidden(Transform root)
+        {
+            foreach (Image im in root.GetComponentsInChildren<Image>(true))
+            {
+                string n = im.name.ToLowerInvariant();
+                RectTransform r = im.rectTransform;
+                bool stretched = r.anchorMin == Vector2.zero && r.anchorMax == Vector2.one;
+                if (stretched && (n.Contains("black") || n.Contains("fade")) && im.color.r < 0.1f && im.color.g < 0.1f && im.color.b < 0.1f)
+                {
+                    if (!fadeImages.Contains(im))
+                    {
+                        fadeImages.Add(im);
+                        Plugin.Log.LogInfo("UI: fade image " + Plugin.Path(im.transform));
+                    }
+                }
+            }
+            foreach (Transform t in root.GetComponentsInChildren<Transform>(true))
+            {
+                foreach (string h in hideNames)
+                {
+                    if (h.Length > 0 && string.Equals(t.name, h, StringComparison.OrdinalIgnoreCase) && !hidden.Contains(t))
+                    {
+                        hidden.Add(t);
+                        Plugin.Log.LogInfo("UI: hiding " + Plugin.Path(t));
+                    }
+                }
+            }
+        }
+
+        // The HUD stays where it is (so it can be pointed at) until you look far enough away; then it glides in front of you.
+        private static void FollowHead()
+        {
+            Vector3 hp; Quaternion hr;
+            if (!VRRig.HeadPose(out hp, out hr)) return;
+            Transform space = hudAnchor.parent;
+            Vector3 up = space != null ? space.up : Vector3.up;
+            float dist = Mathf.Max(0.3f, Plugin.CfgHudDistance.Value);
+            Vector3 fwd = hr * Vector3.forward;
+            Vector3 targetPos = hp + fwd * dist + up * Plugin.CfgHudHeight.Value;
+            Quaternion targetRot = Quaternion.LookRotation(fwd, up);
+            if (!hudPlaced)
+            {
+                hudPlaced = true;
+                hudAnchor.position = targetPos;
+                hudAnchor.rotation = targetRot;
+                return;
+            }
+            Vector3 toHud = hudAnchor.position - hp;
+            float angle = Vector3.Angle(fwd, toHud);
+            float off = Mathf.Abs(toHud.magnitude - dist);
+            bool aimedAt = Hovering;
+            if (!aimedAt && (angle > Plugin.CfgHudFollowAngle.Value || off > 0.35f)) hudMoving = true;
+            if (!hudMoving) return;
+            float k = 1f - Mathf.Exp(-6f * Time.unscaledDeltaTime);
+            hudAnchor.position = Vector3.Lerp(hudAnchor.position, targetPos, k);
+            hudAnchor.rotation = Quaternion.Slerp(hudAnchor.rotation, targetRot, k);
+            if (Vector3.Distance(hudAnchor.position, targetPos) < 0.01f && Quaternion.Angle(hudAnchor.rotation, targetRot) < 1f) hudMoving = false;
+        }
+
+        // Re-place the HUD in front of the view right now (re-centre, scene change).
+        public static void ResetHud() { hudPlaced = false; }
+
+        // distance along the ray to the nearest visible HUD canvas, or -1
+        public static float RayHit(Ray ray)
+        {
+            float best = -1f;
+            foreach (Converted cv in canvases)
+            {
+                if (cv.Canvas == null || !cv.Canvas.isActiveAndEnabled) continue;
+                if (cv.Canvas.GetComponent<GraphicRaycaster>() == null) continue;
+                RectTransform rt = cv.Rect;
+                Plane pl = new Plane(rt.forward, rt.position);
+                float d;
+                if (!pl.Raycast(ray, out d) || d <= 0f) continue;
+                Vector3 local = rt.InverseTransformPoint(ray.GetPoint(d));
+                if (!rt.rect.Contains(new Vector2(local.x, local.y))) continue;
+                if (best < 0f || d < best) best = d;
+            }
+            return best;
+        }
+
+        private static void PlaceCanvases()
+        {
+            if (hudAnchor == null) return;
+            float width = Mathf.Max(0.1f, Plugin.CfgHudWidth.Value);
+            for (int i = canvases.Count - 1; i >= 0; i--)
+            {
+                Converted cv = canvases[i];
+                if (cv.Canvas == null) { canvases.RemoveAt(i); continue; }
+                if (!cv.Canvas.isActiveAndEnabled) continue;
+                RectTransform rt = cv.Rect;
+                if (rt.sizeDelta != cv.Size) rt.sizeDelta = cv.Size;
+                // later (higher order) canvases slightly closer so they don't z-fight
+                if (cv.Canvas.sortingOrder != cv.Order) cv.Canvas.sortingOrder = cv.Order;
+                rt.position = hudAnchor.position;
+                rt.rotation = hudAnchor.rotation;
+                float s = width / cv.Size.x * CanvasScale(cv.Canvas.name);
+                Vector3 ps = rt.parent != null ? rt.parent.lossyScale : Vector3.one;
+                rt.localScale = new Vector3(s / NonZero(ps.x), s / NonZero(ps.y), s / NonZero(ps.z));
+            }
+        }
+
+        private static float NonZero(float v) { return Mathf.Abs(v) < 1e-6f ? 1f : v; }
+
+        // extra size for single canvases ("Dialogues Canvas=1.6, Subs=1.3")
+        private static string scaleRaw;
+        private static readonly Dictionary<string, float> scales = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+        private static float CanvasScale(string name)
+        {
+            if (scaleRaw != Plugin.CfgCanvasScale.Value)
+            {
+                scaleRaw = Plugin.CfgCanvasScale.Value;
+                scales.Clear();
+                foreach (string part in scaleRaw.Split(','))
+                {
+                    string[] kv = part.Split('=');
+                    float f;
+                    if (kv.Length == 2 && float.TryParse(kv[1].Trim(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out f) && f > 0.05f)
+                        scales[kv[0].Trim()] = f;
+                }
+            }
+            float v;
+            return scales.TryGetValue(name, out v) ? v : 1f;
+        }
+
+        // ---------------------------------------------------------------- UI clicks with the controller
+
+        private static EventSystem eventSystem;
+
+        private static void SetupEvents()
+        {
+            EventSystem es = EventSystem.current;
+            if (es == null || es == eventSystem) return;
+            eventSystem = es;
+            VRPointerInput inp = es.GetComponent<VRPointerInput>() ?? es.gameObject.AddComponent<VRPointerInput>();
+            foreach (BaseInputModule m in es.GetComponents<BaseInputModule>())
+            {
+                m.inputOverride = inp;
+                StandaloneInputModule sm = m as StandaloneInputModule;
+                if (sm != null) sm.forceModuleActive = true;
+            }
+            Plugin.Log.LogInfo("UI: controller pointer on " + es.name);
+        }
+
+        public static string Describe()
+        {
+            string r = "HUD " + (hudAnchor != null ? hudAnchor.position.ToString("F2") : "-");
+            foreach (Converted cv in canvases)
+                if (cv.Canvas != null && cv.Canvas.isActiveAndEnabled)
+                    r += " | " + cv.Canvas.name + " " + cv.Canvas.renderMode + " at " + cv.Rect.position.ToString("F2") + " cam " + (cv.Canvas.worldCamera != null ? cv.Canvas.worldCamera.name : "null");
+            return r;
+        }
+
+        internal static Camera UICam { get { return uiCam; } }
+
+        internal static Camera PointerCam { get { return pointerCam; } }
+    }
+
+    // EventSystem input: the "mouse" is the centre of the pointer camera on the right hand, the trigger clicks.
+    internal class VRPointerInput : BaseInput
+    {
+        private bool UseVR { get { return VRMod.Active && VRControllers.Right.Connected && VRUI.PointerCam != null; } }
+
+        public override Vector2 mousePosition
+        {
+            get
+            {
+                if (!UseVR) return base.mousePosition;
+                return VRUI.PointerScreen;
+            }
+        }
+
+        public override bool GetMouseButtonDown(int button)
+        {
+            return base.GetMouseButtonDown(button) || (UseVR && button == 0 && VRControllers.Down(VRButton.RightTrigger));
+        }
+
+        public override bool GetMouseButtonUp(int button)
+        {
+            return base.GetMouseButtonUp(button) || (UseVR && button == 0 && VRControllers.Up(VRButton.RightTrigger));
+        }
+
+        public override bool GetMouseButton(int button)
+        {
+            return base.GetMouseButton(button) || (UseVR && button == 0 && VRControllers.Get(VRButton.RightTrigger));
+        }
+
+        public override Vector2 mouseScrollDelta
+        {
+            get
+            {
+                Vector2 d = base.mouseScrollDelta;
+                if (UseVR && VRUI.Hovering && Mathf.Abs(VRControllers.Right.Stick.y) > 0.2f) d.y += VRControllers.Right.Stick.y * Plugin.CfgScrollSpeed.Value * Time.unscaledDeltaTime;
+                return d;
+            }
+        }
+    }
+}

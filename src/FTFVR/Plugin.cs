@@ -1,0 +1,337 @@
+// Fears to Fathom VR - BepInEx 5 plugin. Episode 1: Unity 2018.4 built-in VR + OpenVR; Episode 2: Unity 2020.3 + OpenVR XR plugin (XRBoot).
+using System;
+using BepInEx;
+using BepInEx.Configuration;
+using BepInEx.Logging;
+using HarmonyLib;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+using UnityEngine.XR;
+
+namespace FTFVR
+{
+    [BepInPlugin("ftf.vr", "Fears to Fathom VR", "0.1.0")]
+    public class Plugin : BaseUnityPlugin
+    {
+        internal static Plugin Instance;
+        internal static ManualLogSource Log;
+        internal static Harmony Harmony;
+
+        internal static ConfigEntry<string> CfgBindings;
+        internal static ConfigEntry<string> CfgVirtualButtons;
+        internal static ConfigEntry<bool> CfgLogInputs;
+        internal static ConfigEntry<bool> CfgMousePitch;
+        internal static ConfigEntry<bool> CfgMouseYaw;
+        internal static ConfigEntry<bool> CfgSnapTurn;
+        internal static ConfigEntry<float> CfgSnapAngle;
+        internal static ConfigEntry<float> CfgSmoothTurnSpeed;
+        internal static ConfigEntry<KeyCode> CfgRecenterKey;
+        internal static ConfigEntry<float> CfgAimPitch;
+        internal static ConfigEntry<bool> CfgShowHands;
+        internal static ConfigEntry<bool> CfgLaser;
+        internal static ConfigEntry<bool> CfgLogControllers;
+        internal static ConfigEntry<bool> CfgLogRig;
+        internal static ConfigEntry<bool> CfgNoHeadBob;
+        internal static ConfigEntry<bool> CfgRoomScale;
+        internal static ConfigEntry<string> CfgMoveDirection;
+        internal static ConfigEntry<bool> CfgLogMove;
+        internal static ConfigEntry<float> CfgRenderScale;
+        internal static ConfigEntry<int> CfgMsaa;
+        internal static ConfigEntry<float> CfgTextResolution;
+        internal static ConfigEntry<string> CfgCanvasScale;
+        internal static ConfigEntry<string> CfgVhs;
+        internal static ConfigEntry<bool> CfgNoBlurEffects;
+        internal static ConfigEntry<float> CfgHudFollowAngle;
+        internal static ConfigEntry<float> CfgScrollSpeed;
+        internal static ConfigEntry<bool> CfgDumpUI;
+        internal static ConfigEntry<bool> CfgSurfaceDot;
+        internal static ConfigEntry<bool> CfgItemsInHand;
+        internal static ConfigEntry<string> CfgItemHand;
+        internal static ConfigEntry<string> CfgItemOffset;
+        internal static ConfigEntry<string> CfgItemRotation;
+        internal static ConfigEntry<bool> CfgStopAtWalls;
+        internal static ConfigEntry<float> CfgHeadRadius;
+        internal static ConfigEntry<float> CfgBlurDim;
+        internal static ConfigEntry<float> CfgRoomScaleDeadzone;
+        internal static ConfigEntry<bool> CfgAimWithHand;
+        internal static ConfigEntry<string> CfgHideUI;
+        internal static ConfigEntry<float> CfgHudDistance;
+        internal static ConfigEntry<float> CfgHudWidth;
+        internal static ConfigEntry<float> CfgHudHeight;
+
+        private float nextCtrlLog;
+        private DateTime configTime;
+        private float nextConfigCheck;
+
+        private void Awake()
+        {
+            Instance = this;
+            Log = Logger;
+
+            CfgBindings = Config.Bind("Input", "Bindings",
+#if XRSDK
+                // Ep2: Space = get out of the car / get up / jump, G = throw the held item, W = restart the engine
+                "Mouse0=RightTrigger, Mouse1=RightGrip, Space=A, G=B, Escape=Y, C=RightStickClick, LeftControl=RightStickClick, LeftShift=LeftStickClick, W=LeftStickUp",
+#else
+                "Mouse0=RightTrigger, Mouse1=RightGrip, G=A, E=A, Space=B, Escape=Y, LeftControl=RightStickClick, LeftShift=LeftStickClick",
+#endif
+                "Keyboard / mouse key = VR button(s) that press it. Keys: Unity KeyCode names (Mouse0 = left mouse button). " +
+                "VR buttons: " + string.Join(" ", Enum.GetNames(typeof(VRButton))) + ". Several buttons: A|B.");
+            CfgVirtualButtons = Config.Bind("Input", "VirtualButtons",
+                "Fire1=Mouse0, Fire2=Mouse1, Fire3=Mouse2, Jump=Space, Crouch=LeftControl, Submit=Return, Cancel=Escape",
+                "Input.GetButton names -> key (then the key's VR binding applies).");
+            CfgLogInputs = Config.Bind("Debug", "LogGameInputs", true,
+                "Log every distinct key / axis the game asks for (to find what to bind).");
+            CfgMousePitch = Config.Bind("Look", "MousePitch", false, "Let the mouse tilt the view up / down in VR (normally the headset does it).");
+            CfgMouseYaw = Config.Bind("Look", "MouseYaw", true, "Let the mouse turn the player in VR.");
+            CfgSnapTurn = Config.Bind("Turn", "SnapTurn", true, "Right stick left / right: snap turn (true) or smooth turn (false).");
+            CfgSnapAngle = Config.Bind("Turn", "SnapAngle", 30f, "Degrees per snap turn.");
+            CfgSmoothTurnSpeed = Config.Bind("Turn", "SmoothSpeed", 120f, "Degrees per second for smooth turning.");
+            CfgMoveDirection = Config.Bind("Move", "Direction", "Head", "Left stick forward = where you look (Head), where the left controller points (LeftHand) or where the body faces (Body).");
+            CfgLogMove = Config.Bind("Debug", "LogMove", true, "Log movement direction once a second while the stick is pushed.");
+            CfgRenderScale = Config.Bind("Graphics", "RenderScale", 1.0f, "Eye texture resolution multiplier (1 = SteamVR's recommended size). Higher = sharper, slower.");
+            CfgMsaa = Config.Bind("Graphics", "MSAA", 4, "Anti-aliasing samples for the headset image (0, 2, 4, 8). Smoother edges, slower.");
+            CfgTextResolution = Config.Bind("UI", "TextResolution", 2000f, "Pixels across the HUD width that menu / dialogue / phone text is drawn with. Higher = sharper text.");
+            CfgVhs = Config.Bind("Graphics", "VHS", "Full", "The game's VHS screen effect: Full (as on the monitor), Light (colour only, sharper in VR), Off.");
+            CfgNoBlurEffects = Config.Bind("Graphics", "NoBlurEffects", true, "Turn off temporal AA, depth of field, motion blur, lens distortion, chromatic aberration and grain in VR.");
+            CfgCanvasScale = Config.Bind("UI", "CanvasScale",
+#if XRSDK
+                "Dialogues Canvas=1.6, Subs=1.3",
+#else
+                "",
+#endif
+                "Make single HUD canvases bigger / smaller: name=factor, comma separated (names are in the log: 'UI: ... -> HUD').");
+            CfgHudFollowAngle = Config.Bind("UI", "FollowAngle", 50f, "The HUD / menu stays in place until you look this many degrees away from it, then moves in front of you again.");
+            CfgRecenterKey = Config.Bind("Tracking", "RecenterKey", KeyCode.F8, "Keyboard key to re-centre the view (also: X on the left controller).");
+            CfgAimPitch = Config.Bind("Hands", "AimPitch", 0f, "Tilt (degrees) of the pointing ray relative to the controller. Positive = down.");
+            CfgShowHands = Config.Bind("Hands", "ShowHands", true, "Show simple controller models.");
+            CfgLaser = Config.Bind("Hands", "Laser", true, "Show a pointing ray from the right controller.");
+            CfgNoHeadBob = Config.Bind("Comfort", "DisableHeadBob", true, "Turn off the game's head bobbing / camera shake while in VR.");
+            CfgRoomScale = Config.Bind("Move", "RoomScale", true, "Walking in your room moves the character (walls stop it).");
+            CfgRoomScaleDeadzone = Config.Bind("Move", "RoomScaleDeadzone", 0f, "How far (m) the head may move away from the body before the body follows.");
+            CfgAimWithHand = Config.Bind("Hands", "AimWithHand", true, "Doors / items / switches are chosen by what the right controller points at (instead of the view centre).");
+            CfgHideUI = Config.Bind("UI", "Hide", "Interactable Dot,AutoCrosshair,StaminaMeter", "UI objects (names) hidden in VR. The laser replaces the crosshair dot.");
+            CfgHudDistance = Config.Bind("UI", "HudDistance", 1.0f, "Distance (m) of the HUD / menus / subtitles in front of the eyes.");
+            CfgHudWidth = Config.Bind("UI", "HudWidth", 1.1f, "Width (m) of the HUD plane.");
+            CfgHudHeight = Config.Bind("UI", "HudHeight", -0.05f, "Vertical offset (m) of the HUD plane.");
+            CfgLogRig = Config.Bind("Debug", "LogRig", true, "Log camera / head / hand / HUD positions every 2 s.");
+            CfgScrollSpeed = Config.Bind("UI", "ScrollSpeed", 150f, "Right stick up / down scrolls lists you point at (phone messages). Higher = faster.");
+            CfgItemsInHand = Config.Bind("Items", "InHand", true, "Food / water bottle you pick up is held in a controller instead of floating in front of your face.");
+            CfgItemHand = Config.Bind("Items", "Hand", "Left", "Controller that holds picked-up items: Left or Right.");
+            CfgItemOffset = Config.Bind("Items", "Offset", "0,-0.02,0.06", "Position (x,y,z metres, controller space: x right, y up, z forward) of a held item.");
+            CfgItemRotation = Config.Bind("Items", "Rotation", "40,0,0", "Rotation (x,y,z degrees) of a held item relative to the controller.");
+            CfgStopAtWalls = Config.Bind("Head", "StopAtWalls", true, "Leaning / walking into a wall or door: the view stops at it instead of going through.");
+            CfgHeadRadius = Config.Bind("Head", "HeadRadius", 0.12f, "Head size (metres) for the wall check.");
+            CfgSurfaceDot = Config.Bind("Hands", "SurfaceDot", false, "Show a small white dot where the ray hits any surface (the yellow dot on usable things is always shown).");
+            CfgBlurDim = Config.Bind("UI", "BlurDim", 0.6f, "Darkness of the panel that replaces the phone's background blur (0 = none, 1 = black).");
+            CfgDumpUI = Config.Bind("Debug", "DumpUI", true, "Write every HUD canvas's objects to the log once (to find UI problems).");
+            CfgLogControllers = Config.Bind("Debug", "LogControllers", false, "Log controller state every second.");
+
+            Config.ConfigReloaded += (s, e) => InputShim.ReloadBindings();
+            // re-read the .cfg when it is saved, so settings can be tuned while playing
+            // (FileSystemWatcher isn't implemented in this Unity's Mono: poll the file time instead)
+            try { configTime = System.IO.File.GetLastWriteTimeUtc(Config.ConfigFilePath); } catch (Exception) { }
+            InputShim.ReloadBindings();
+
+            Harmony = new Harmony("ftf.vr");
+            try { InputShim.PatchGame(Harmony); }
+            catch (Exception e) { Log.LogError("Input patching failed: " + e); }
+            Patches.Apply(Harmony);
+
+            VRRig.Init();
+            HeldItems.Init();
+            VRUI.Init();
+            SceneManager.sceneLoaded += OnSceneLoaded;
+#if XRSDK
+            XRBoot.Start();
+#else
+            if (FlatRequested()) StartCoroutine(StopBuiltInVR());
+#endif
+            Log.LogInfo("Loaded. XR enabled=" + XRSettings.enabled + " device='" + XRSettings.loadedDeviceName + "' present=" + VRMod.Present()
+                + " model='" + VRMod.Model() + "'");
+        }
+
+        // flat-screen start: "-vrmode None" or "-novr" on the command line
+        public static bool FlatRequested()
+        {
+            string[] args = Environment.GetCommandLineArgs();
+            for (int i = 0; i < args.Length; i++)
+            {
+                if (string.Equals(args[i], "-novr", StringComparison.OrdinalIgnoreCase)) return true;
+                if (string.Equals(args[i], "-vrmode", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length
+                    && string.Equals(args[i + 1], "None", StringComparison.OrdinalIgnoreCase)) return true;
+            }
+            return false;
+        }
+
+#if !XRSDK
+        // Episode 1's data files switch built-in VR on for good: unload the VR device again
+        private System.Collections.IEnumerator StopBuiltInVR()
+        {
+            XRSettings.LoadDeviceByName("");
+            yield return null;
+            XRSettings.enabled = false;
+            Log.LogInfo("Flat screen mode (command line): VR device unloaded, XR enabled=" + XRSettings.enabled);
+        }
+#endif
+
+        private void OnSceneLoaded(Scene s, LoadSceneMode mode)
+        {
+            Log.LogInfo("Scene loaded: " + s.name + " (" + mode + ")");
+            if (VRMod.Active) VRRig.Recenter("scene " + s.name);
+        }
+
+        private void Update()
+        {
+            if (Time.unscaledTime >= nextConfigCheck)
+            {
+                nextConfigCheck = Time.unscaledTime + 1f;
+                try
+                {
+                    DateTime t = System.IO.File.GetLastWriteTimeUtc(Config.ConfigFilePath);
+                    if (t != configTime)
+                    {
+                        configTime = t;
+                        Config.Reload();
+                        configTime = System.IO.File.GetLastWriteTimeUtc(Config.ConfigFilePath);
+                        Log.LogInfo("Settings re-read from " + Config.ConfigFilePath);
+                    }
+                }
+                catch (Exception e) { Log.LogWarning("Settings reload: " + e.Message); }
+            }
+            VRMod.Update();
+            if (!VRMod.Active) return;
+            VRControllers.Poll();
+            VRRig.Update();
+            ScreenEffects.Update();
+            VRRig.ApplyHead();
+            VRUI.Update();
+            Locomotion.Update();
+            HeldItems.Update();
+
+            if (Time.unscaledTime >= nextCtrlLog)
+            {
+                nextCtrlLog = Time.unscaledTime + 2f;
+                if (CfgLogControllers.Value) Log.LogInfo(VRControllers.Describe());
+                if (CfgLogRig.Value) Log.LogInfo(VRRig.Describe());
+            }
+        }
+
+        private void LateUpdate()
+        {
+            if (!VRMod.Active) return;
+            Locomotion.LateUpdate();
+            VRRig.ApplyHead();
+            HeldItems.LateUpdate();
+            VRUI.LateUpdate();
+        }
+
+        internal static Vector3 ParseVector(string s)
+        {
+            Vector3 v = Vector3.zero;
+            if (string.IsNullOrEmpty(s)) return v;
+            string[] p = s.Split(',');
+            for (int i = 0; i < 3 && i < p.Length; i++)
+            {
+                float f;
+                if (float.TryParse(p[i].Trim(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out f)) v[i] = f;
+            }
+            return v;
+        }
+
+        internal static string Path(Transform t)
+        {
+            string p = t.name;
+            for (Transform x = t.parent; x != null; x = x.parent) p = x.name + "/" + p;
+            return p;
+        }
+    }
+
+    internal static class VRMod
+    {
+        public static bool Active;
+        private static bool wasActive;
+
+        public static bool ActiveNow() { return XRSettings.enabled && Present(); }
+
+#if XRSDK
+        public static bool Present() { return XRBoot.Display != null && XRBoot.Display.running; }
+        public static string Model()
+        {
+            var head = InputDevices.GetDeviceAtXRNode(XRNode.Head);
+            return head.isValid ? head.name : "";
+        }
+#else
+        public static bool Present() { return XRDevice.isPresent; }
+        public static string Model() { return XRDevice.model; }
+#endif
+
+        private static float appliedScale = -1f;
+        private static int appliedMsaa = -1;
+        private static float nextPerfLog;
+
+        // render scale / MSAA (re-applied when the .cfg changes)
+        private static void ApplyGraphics()
+        {
+            float scale = Mathf.Clamp(Plugin.CfgRenderScale.Value, 0.5f, 2.5f);
+            if (scale != appliedScale)
+            {
+                appliedScale = scale;
+                XRSettings.eyeTextureResolutionScale = scale;
+                Plugin.Log.LogInfo("Render scale " + scale.ToString("F2"));
+                nextPerfLog = Time.unscaledTime + 1f;
+            }
+            int msaa = Plugin.CfgMsaa.Value;
+            msaa = msaa >= 8 ? 8 : msaa >= 4 ? 4 : msaa >= 2 ? 2 : 1;
+            if (msaa != appliedMsaa)
+            {
+                appliedMsaa = msaa;
+                QualitySettings.antiAliasing = msaa > 1 ? msaa : 0;
+#if XRSDK
+                if (XRBoot.Display != null) XRBoot.Display.SetMSAALevel(msaa);
+#endif
+                Plugin.Log.LogInfo("MSAA " + msaa + "x");
+            }
+            if (Time.unscaledTime >= nextPerfLog)
+            {
+                nextPerfLog = Time.unscaledTime + 10f;
+                string perf = "Graphics: eye texture " + XRSettings.eyeTextureWidth + "x" + XRSettings.eyeTextureHeight
+                    + " (scale " + XRSettings.eyeTextureResolutionScale.ToString("F2") + "), MSAA " + QualitySettings.antiAliasing
+                    + ", fps " + (1f / Mathf.Max(Time.unscaledDeltaTime, 0.0001f)).ToString("F0");
+#if XRSDK
+                float gpu, hz; int dropped;
+                if (XRBoot.Display != null)
+                {
+                    if (XRBoot.Display.TryGetAppGPUTimeLastFrame(out gpu)) perf += ", GPU " + gpu.ToString("F1") + " ms";
+                    if (XRBoot.Display.TryGetDisplayRefreshRate(out hz)) perf += ", display " + hz.ToString("F0") + " Hz";
+                    if (XRBoot.Display.TryGetDroppedFrameCount(out dropped)) perf += ", dropped " + dropped;
+                }
+#endif
+                Plugin.Log.LogInfo(perf);
+            }
+        }
+
+        public static void Update()
+        {
+            Active = ActiveNow();
+            if (Active && !wasActive)
+            {
+                Plugin.Log.LogInfo("VR active: " + XRSettings.loadedDeviceName + " / " + Model() + " refresh " + XRDevice.refreshRate.ToString("F0")
+                    + " Hz, eye texture " + XRSettings.eyeTextureWidth + "x" + XRSettings.eyeTextureHeight + ", stereo " + XRSettings.stereoRenderingMode);
+                OpenVR.AllowRetry();
+                Application.runInBackground = true;
+                appliedScale = -1f;
+                appliedMsaa = -1;
+                nextPerfLog = Time.unscaledTime + 5f;
+                VRRig.SetupTracking();
+            }
+            if (!Active && wasActive) Plugin.Log.LogInfo("VR inactive");
+            wasActive = Active;
+            if (!Active) return;
+
+            ApplyGraphics();
+            if (Input.GetKeyDown(Plugin.CfgRecenterKey.Value)) VRRig.Recenter("key");
+            if (VRControllers.Down(VRButton.X)) VRRig.Recenter("X button");
+        }
+    }
+}

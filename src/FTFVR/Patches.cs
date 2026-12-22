@@ -10,6 +10,9 @@ namespace FTFVR
     {
         public static void Apply(Harmony h)
         {
+#if EP4
+            Ep4.Apply(h);
+#else
             Patch(h, typeof(FirstPersonAIO), "Update", "AioUpdatePrefix", "AioUpdatePostfix");
             Patch(h, typeof(FirstPersonAIO), "Start", "AioStartPrefix", null);
             Patch(h, typeof(fovZoom), "Update", "SkipInVR", null);
@@ -17,11 +20,14 @@ namespace FTFVR
             Patch(h, typeof(mainMenuManager), "CamPos2", "MenuCam2", null);
             foreach (Type t in new[] { typeof(sofaMouseLook), typeof(sleepyMouseLook), typeof(homeworkMouseLook) })
                 Patch(h, t, "PerformMouseMove", "SkipInVR", null);
+#endif
 #if XRSDK
             Patch(h, typeof(FirstPersonController), "Update", "FpcUpdatePrefix", "FpcUpdatePostfix");
             Patch(h, typeof(FirstPersonController), "get_IsSprinting", null, "FpcSprintPostfix");
+#if !EP4
             Patch(h, typeof(idleCam), "PerformMouseMove", "SkipInVR", null);        // car / truck / bed look
             Patch(h, typeof(itemPick), "Update", "ItemPickPrefix", "ItemPickPostfix");
+#endif
 #endif
         }
 
@@ -38,6 +44,7 @@ namespace FTFVR
             catch (Exception e) { Plugin.Log.LogError("Patch " + t.Name + "." + method + ": " + e.Message); }
         }
 
+#if !EP4
         private static void AioUpdatePrefix(FirstPersonAIO __instance)
         {
             try { Locomotion.BeforePlayerUpdate(__instance); }
@@ -71,12 +78,15 @@ namespace FTFVR
             }
             Plugin.Log.LogInfo("Player " + Plugin.Path(__instance.transform) + ": crosshair / stamina meter / head bob off for VR");
         }
+#endif
 
+#if !EP4
         // the main menu glides its camera between two spots: move the VR origin there instead of the tracked camera
         private static bool MenuCam1(mainMenuManager __instance) { return !MoveMenuOrigin(__instance.mainCamera, __instance.camPos1); }
         private static bool MenuCam2(mainMenuManager __instance) { return !MoveMenuOrigin(__instance.mainCamera, __instance.camPos2); }
+#endif
 
-        private static bool MoveMenuOrigin(GameObject cam, Transform target)
+        internal static bool MoveMenuOrigin(GameObject cam, Transform target)
         {
             if (!VRMod.ActiveNow() || cam == null || target == null) return false;
             Transform o = cam.transform.parent;
@@ -92,12 +102,19 @@ namespace FTFVR
 #if XRSDK
         private static void FpcUpdatePrefix(FirstPersonController __instance)
         {
+#if EP4
+            Ep4.CurrentFpc = __instance;
+            if (!Ep4.IsPlayer(__instance)) return;   // the zombie game on the in-game computer has its own little player
+#endif
             try { Locomotion.BeforeFpcUpdate(__instance); }
             catch (Exception e) { Plugin.Log.LogError("FPC prefix: " + e.Message); }
         }
 
         private static void FpcUpdatePostfix()
         {
+#if EP4
+            Ep4.CurrentFpc = null;
+#endif
             try { if (VRMod.Active) VRRig.ApplyHead(); }   // the game just wrote its own pitch into the camera
             catch (Exception e) { Plugin.Log.LogError("FPC postfix: " + e.Message); }
         }
@@ -113,6 +130,7 @@ namespace FTFVR
             __result = InputShim.GetKey((KeyCode)fSprintKey.GetValue(__instance));
         }
 
+#if !EP4
         // a held item is thrown (G) along playerCam.forward: throw it the way the holding controller points
         private static void ItemPickPrefix(itemPick __instance, out Transform __state)
         {
@@ -126,6 +144,7 @@ namespace FTFVR
         {
             __instance.playerCam = __state;
         }
+#endif
 #endif
     }
 }

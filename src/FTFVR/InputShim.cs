@@ -23,6 +23,17 @@ namespace FTFVR
 
         // set by Locomotion each frame: stick vector already turned into the body's frame (x = strafe, y = forward)
         internal static Vector2 Move;
+        // keys "typed" by the mod (VR keyboard): down during the frame after the press, so every script sees it once
+        private static readonly Dictionary<KeyCode, int> typed = new Dictionary<KeyCode, int>();
+        // the button a key is bound to, or null (for the on-screen hints)
+        internal static string ButtonFor(KeyCode k)
+        {
+            List<VRButton> l;
+            return keyBinds.TryGetValue(k, out l) && l.Count > 0 ? l[0].ToString() : null;
+        }
+
+        internal static void PressKey(KeyCode k) { typed[k] = Time.frameCount + 1; }
+
         // extra "Mouse X" from smooth turning
         internal static float MouseX;
 
@@ -110,11 +121,14 @@ namespace FTFVR
         private static bool Bound(KeyCode k, int mode) // 0 held, 1 down, 2 up
         {
             if (!VR) return false;
+            int f;
+            if (mode != 2 && typed.TryGetValue(k, out f) && f == Time.frameCount) return true;
             List<VRButton> l;
             if (!keyBinds.TryGetValue(k, out l)) return false;
             for (int i = 0; i < l.Count; i++)
             {
                 VRButton b = l[i];
+                if (b == VRButton.A && VRNav.Captures) continue;     // A presses the marked menu item
                 if (mode == 0 ? VRControllers.Get(b) : mode == 1 ? VRControllers.Down(b) : VRControllers.Up(b)) return true;
             }
             return false;
@@ -157,18 +171,46 @@ namespace FTFVR
         private static float Axis(string n, float real)
         {
             if (!VR) return real;
+#if EP4
+            if (Ep4.FlatPlayer)
+            {
+                Vector2 l = VRControllers.Left.Stick, r = VRControllers.Right.Stick;
+                switch (n)
+                {
+                    case "Horizontal": return Mathf.Abs(l.x) > 0.15f ? l.x : 0f;
+                    case "Vertical": return Mathf.Abs(l.y) > 0.15f ? l.y : 0f;
+                    case "Mouse X": return real + (Mathf.Abs(r.x) > 0.15f ? r.x * 60f * Time.deltaTime : 0f);
+                    case "Mouse Y": return real + (Mathf.Abs(r.y) > 0.15f ? r.y * 45f * Time.deltaTime : 0f);
+                }
+            }
+            if (n == "Mouse ScrollWheel") return real + VRScope.WheelTick() * 0.1f;
+#endif
             switch (n)
             {
                 // the real axes also carry the raw (unturned) left stick in VR: use the keyboard only, or our turned stick
                 case "Horizontal": return Move.sqrMagnitude > 1e-4f ? Move.x : Keys(KeyCode.D, KeyCode.RightArrow) - Keys(KeyCode.A, KeyCode.LeftArrow);
                 case "Vertical": return Move.sqrMagnitude > 1e-4f ? Move.y : Keys(KeyCode.W, KeyCode.UpArrow) - Keys(KeyCode.S, KeyCode.DownArrow);
-                case "Mouse X": return real * (Plugin.CfgMouseYaw.Value ? 1f : 0f) + MouseX;
+                case "Mouse X": return real * ((Plugin.CfgMouseYaw.Value && !Track.Sim) ? 1f : 0f) + MouseX;
                 case "Mouse Y": return Plugin.CfgMousePitch.Value ? real : 0f;
             }
             return real;
         }
 
         private static float Keys(KeyCode a, KeyCode b) { return Input.GetKey(a) || Input.GetKey(b) ? 1f : 0f; }
+
+#if EP4
+        public static Vector2 get_mouseScrollDelta()
+        {
+            Vector2 d = Input.mouseScrollDelta;
+            if (VR) d.y += VRScope.WheelTick();
+            return d;
+        }
+
+        public static Vector3 get_mousePosition()
+        {
+            return VR && VRControllers.Right.Connected ? (Vector3)VRUI.LastPointer : Input.mousePosition;
+        }
+#endif
 
         public static bool get_anyKey() { return Input.anyKey || (VR && AnyVR(0)); }
         public static bool get_anyKeyDown() { return Input.anyKeyDown || (VR && AnyVR(1)); }
@@ -195,7 +237,16 @@ namespace FTFVR
             map[typeof(Camera).GetMethod("ScreenPointToRay", new[] { typeof(Vector3) })] = typeof(VRAim).GetMethod("ScreenPointToRay");
             map[typeof(Camera).GetMethod("ViewportPointToRay", new[] { typeof(Vector3) })] = typeof(VRAim).GetMethod("ViewportPointToRay");
 
-            Assembly game = typeof(FirstPersonAIO).Assembly;
+#if EP4
+            // zoom (see VRScope) and forced camera turns
+            PropertyInfo fov = typeof(Camera).GetProperty("fieldOfView");
+            map[fov.GetGetMethod()] = typeof(VRScope).GetMethod("GetFov");
+            map[fov.GetSetMethod()] = typeof(VRScope).GetMethod("SetFov");
+            map[typeof(Camera).GetMethod("WorldToViewportPoint", new[] { typeof(Vector3) })] = typeof(VRScope).GetMethod("WorldToViewportPoint");
+            setRotation = typeof(Transform).GetProperty("rotation").GetSetMethod();
+#endif
+
+            Assembly game = GameCode.Assembly;
             List<MethodBase> targets = FindCallers(game);
             int ok = 0;
             HarmonyMethod tr = new HarmonyMethod(typeof(InputShim).GetMethod("Transpiler", BindingFlags.NonPublic | BindingFlags.Static));
@@ -210,6 +261,10 @@ namespace FTFVR
         // keyboard-only debug shortcuts that controller buttons must never trigger
         // (Ep2: LeftShift+G = delete all saves, G = send the gas station bad guy, V = move the van)
         private static readonly HashSet<string> Excluded = new HashSet<string> {
+#if EP4
+            // Shift + letter / number test keys
+            "TestingWatchTower.Update", "TestingUniversal.Update", "TestingStartTrail.Update", "TestingFirstScene.Update", "TestingCampfire.Update",
+#endif
             "GameMenuController.Update", "GasStationBadGuy.Update", "startVanAtGasStation.Update",
         };
 
@@ -230,7 +285,7 @@ namespace FTFVR
                         Mono.Cecil.MethodReference r = i.Operand as Mono.Cecil.MethodReference;
                         if (r == null) continue;
                         string dt = r.DeclaringType.FullName;
-                        if (dt == "UnityEngine.Input" || (dt == "UnityEngine.Camera" && (r.Name == "ScreenPointToRay" || r.Name == "ViewportPointToRay")))
+                        if (dt == "UnityEngine.Input" || (dt == "UnityEngine.Camera" && (r.Name == "ScreenPointToRay" || r.Name == "ViewportPointToRay" || IsCameraShim(r.Name))))
                         { calls = true; break; }
                     }
                     if (!calls) continue;
@@ -245,6 +300,16 @@ namespace FTFVR
             return list;
         }
 
+        private static MethodInfo setRotation;
+        private static bool IsCameraShim(string n)
+        {
+#if EP4
+            return n == "get_fieldOfView" || n == "set_fieldOfView" || n == "WorldToViewportPoint";
+#else
+            return false;
+#endif
+        }
+
         private static IEnumerable<Mono.Cecil.TypeDefinition> AllTypes(IEnumerable<Mono.Cecil.TypeDefinition> types)
         {
             foreach (Mono.Cecil.TypeDefinition t in types)
@@ -254,12 +319,22 @@ namespace FTFVR
             }
         }
 
-        private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
+        private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions, MethodBase original)
         {
+#if EP4
+            bool turns = original.DeclaringType == typeof(WatchTowerManager) || original.DeclaringType == typeof(PictureMode);
+#endif
             foreach (CodeInstruction ci in instructions)
             {
                 MethodInfo mi = ci.operand as MethodInfo;
                 MethodInfo shim;
+#if EP4
+                if (turns && mi != null && mi == setRotation)
+                {
+                    ci.opcode = OpCodes.Call;
+                    ci.operand = typeof(Ep4).GetMethod("SetRotation");
+                }
+#endif
                 if (mi != null && (ci.opcode == OpCodes.Call || ci.opcode == OpCodes.Callvirt) && map.TryGetValue(mi, out shim))
                 {
                     ci.opcode = OpCodes.Call;

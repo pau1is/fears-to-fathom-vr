@@ -78,6 +78,9 @@ namespace FTFVR
         private static bool captured;            // trigger went down over a usable element: follow the ray until release
         private static Plane capturePlane;
         internal static Vector2 PointerScreen = new Vector2(-1000f, -1000f);
+        internal static Vector2 LastPointer;     // last valid pointer position (Input.mousePosition for the game)
+        // did the game itself free the cursor (= it expects mouse clicks)?
+        internal static bool GameCursorFree { get { return (unlockedCursor ? savedLock : Cursor.lockState) != CursorLockMode.Locked; } }
         private static bool unlockedCursor;
         private static CursorLockMode savedLock;
         private static bool savedVisible;
@@ -130,14 +133,18 @@ namespace FTFVR
                     }
                 }
             }
-            if (!Hovering) PointerScreen = new Vector2(-1000f, -1000f);
+            VRNav.Update();
+            bool marked = VRNav.HasTarget;      // an element picked with the left stick
+            if (marked) PointerScreen = VRNav.Screen;
+            else if (!Hovering) PointerScreen = new Vector2(-1000f, -1000f);
+            if (PointerScreen.x > -999f) LastPointer = PointerScreen;
             // a locked cursor makes Unity's UI ignore the pointer: unlock it while the hand points at a menu
-            if (Hovering && Cursor.lockState != CursorLockMode.None)
+            if ((Hovering || marked) && Cursor.lockState != CursorLockMode.None)
             {
                 if (!unlockedCursor) { savedLock = Cursor.lockState; savedVisible = Cursor.visible; unlockedCursor = true; }
                 Cursor.lockState = CursorLockMode.None;
             }
-            else if (!Hovering && unlockedCursor)
+            else if (!Hovering && !marked && unlockedCursor)
             {
                 unlockedCursor = false;
                 Cursor.lockState = savedLock;
@@ -172,7 +179,12 @@ namespace FTFVR
             if (uiCam == null) return;
             FollowHead();
             PlaceCanvases();
+#if EP4
+            VRKeyboard.Update();
+            VRKeyboard.Place();
+#endif
             float a = 0f;
+            Color tint = Color.black;
             for (int i = fadeImages.Count - 1; i >= 0; i--)
             {
                 Image im = fadeImages[i];
@@ -181,25 +193,34 @@ namespace FTFVR
                 float al = im.color.a * im.canvasRenderer.GetAlpha();
                 CanvasGroup g = im.GetComponentInParent<CanvasGroup>();
                 if (g != null) al *= g.alpha;
-                a = Mathf.Max(a, al);
+                if (al > a) { a = al; tint = im.color; }
             }
             if (fade != null)
             {
                 fade.enabled = a > 0.003f;
-                fadeMat.color = new Color(0f, 0f, 0f, a);
+                fadeMat.color = new Color(tint.r, tint.g, tint.b, a);
             }
             VRRig.CaptureGameDot();   // read the game's crosshair state before hiding it
             for (int i = hidden.Count - 1; i >= 0; i--)
             {
                 if (hidden[i] == null) { hidden.RemoveAt(i); continue; }
                 hidden[i].localScale = Vector3.zero;
+#if !EP4   // Ep4 scripts read dot.enabled to tell "use" from "spray"
                 foreach (Graphic g in hidden[i].GetComponents<Graphic>()) g.enabled = false;
+#endif
             }
         }
 
         private static void OnBeforeRender()
         {
-            try { if (VRMod.Active && uiCam != null) PlaceCanvases(); }
+            try
+            {
+                if (!VRMod.Active || uiCam == null) return;
+#if EP4
+                if (VRScope.Photo) FollowHead();
+#endif
+                PlaceCanvases();
+            }
             catch (Exception) { }
         }
 
@@ -291,6 +312,13 @@ namespace FTFVR
             {
                 if (c == null || !c.isRootCanvas) continue;
                 if (seen.Contains(c.GetInstanceID())) continue;
+                if (c.renderMode == RenderMode.ScreenSpaceCamera && c.worldCamera != null && c.worldCamera.targetTexture != null)
+                {
+                    // drawn into a texture (zombie game); its buttons are pressed through the window showing it, so it must not catch clicks itself
+                    GraphicRaycaster own = c.GetComponent<GraphicRaycaster>();
+                    if (own != null && own.enabled) { own.enabled = false; Plugin.Log.LogInfo("UI: " + Plugin.Path(c.transform) + " is drawn into a texture: no clicks"); }
+                    continue;
+                }
                 seen.Add(c.GetInstanceID());
                 if (c.renderMode != RenderMode.WorldSpace) Convert(c);
                 FindFadesAndHidden(c.transform);
@@ -307,6 +335,13 @@ namespace FTFVR
                 if (moved > 0 && Plugin.CfgDumpUI.Value) Plugin.Log.LogInfo("UI: " + moved + " objects of " + cv.Canvas.name + " moved to the UI layer");
                 if (Plugin.CfgDumpUI.Value && dumped.Add(cv.Canvas.GetInstanceID())) Dump(cv.Canvas);
             }
+            foreach (KeyValuePair<Camera, Camera> kv in new List<KeyValuePair<Camera, Camera>>(covered))
+            {
+                if (kv.Key != null && kv.Value != null && kv.Value.isActiveAndEnabled) continue;
+                if (kv.Key != null) kv.Key.enabled = true;
+                covered.Remove(kv.Key);
+            }
+            float top = float.MinValue;
             foreach (Camera c in Camera.allCameras)
             {
                 if (c == uiCam || c == pointerCam || c.targetTexture != null) continue;
@@ -314,9 +349,34 @@ namespace FTFVR
                 {
                     c.cullingMask &= ~(1 << UILayer);
                     if (camsFixed.Add(c.GetInstanceID()))
-                        Plugin.Log.LogInfo("UI: camera " + Plugin.Path(c.transform) + " (depth " + c.depth + ", eye " + c.stereoTargetEye + ") no longer draws the UI layer");
+                    {
+                        string comps = "";
+                        foreach (Component k in c.GetComponents<Component>()) if (!(k is Transform)) comps += " " + k.GetType().Name + (k is Behaviour && !((Behaviour)k).enabled ? "(off)" : "");
+                        Plugin.Log.LogInfo("UI: camera " + Plugin.Path(c.transform) + " (depth " + c.depth + ", eye " + c.stereoTargetEye + ") no longer draws the UI layer; has" + comps);
+                    }
                 }
+                Camera main = VRRig.Cam;
+                if (main != null && c != main && c.transform.parent == main.transform.parent && c.depth <= main.depth
+                    && (c.clearFlags == CameraClearFlags.Skybox || c.clearFlags == CameraClearFlags.SolidColor))
+                {
+                    // a leftover camera next to the real one (photo mode's "SnapShot Camera"): on the screen it is painted over,
+                    // in VR it would cover the view
+                    c.enabled = false;
+                    covered[c] = main;
+                    Plugin.Log.LogInfo("Camera " + Plugin.Path(c.transform) + " switched off: painted over by " + main.name);
+                    continue;
+                }
+                if (c.cullingMask == 0 && c != VRRig.Cam)
+                {
+                    // it only drew the HUD; left on, it would run the tape effect a second time over the whole view
+                    c.enabled = false;
+                    continue;
+                }
+                top = Mathf.Max(top, c.depth);
             }
+            // the HUD comes last: cameras stacked on the main one run their own screen effects over everything drawn before
+            if (uiCam != null && top > float.MinValue && uiCam.depth != top + 1f) uiCam.depth = top + 1f;
+            if (Track.Sim && uiCam != null && VRRig.Cam != null) uiCam.fieldOfView = VRRig.Cam.fieldOfView;   // a headset gives both the same lens
 
         }
 
@@ -331,6 +391,13 @@ namespace FTFVR
             string was = c.renderMode.ToString();
             c.renderMode = RenderMode.WorldSpace;
             c.worldCamera = pointerCam;
+            // on a screen overlay this setting has no effect; in the world, scenery nearer than the HUD would swallow the clicks
+            GraphicRaycaster caster = c.GetComponent<GraphicRaycaster>();
+            if (caster != null)
+            {
+                if (caster.blockingObjects != GraphicRaycaster.BlockingObjects.None) Plugin.Log.LogInfo("UI: " + Plugin.Path(c.transform) + ": scenery no longer blocks clicks (was " + caster.blockingObjects + ")");
+                caster.blockingObjects = GraphicRaycaster.BlockingObjects.None;
+            }
             rt.sizeDelta = size;
             rt.pivot = new Vector2(0.5f, 0.5f);
             SetLayer(c.transform, UILayer);
@@ -435,6 +502,8 @@ namespace FTFVR
             for (int i = 0; i < t.childCount; i++) SetLayer(t.GetChild(i), layer);
         }
 
+        private static readonly Dictionary<Camera, Camera> covered = new Dictionary<Camera, Camera>();    // switched off -> by whom
+
         private static void FindFadesAndHidden(Transform root)
         {
             foreach (Image im in root.GetComponentsInChildren<Image>(true))
@@ -442,6 +511,14 @@ namespace FTFVR
                 string n = im.name.ToLowerInvariant();
                 RectTransform r = im.rectTransform;
                 bool stretched = r.anchorMin == Vector2.zero && r.anchorMax == Vector2.one;
+#if EP4
+                UIManager ui = GameManager.instance != null ? GameManager.instance.uIManager : null;
+                if (ui != null && (im == ui.transitionImage || im == ui.flashImage) && !fadeImages.Contains(im))
+                {
+                    fadeImages.Add(im);
+                    Plugin.Log.LogInfo("UI: fade image " + Plugin.Path(im.transform) + (im == ui.flashImage ? " (flash)" : ""));
+                }
+#endif
                 if (stretched && (n.Contains("black") || n.Contains("fade")) && im.color.r < 0.1f && im.color.g < 0.1f && im.color.b < 0.1f)
                 {
                     if (!fadeImages.Contains(im))
@@ -470,7 +547,7 @@ namespace FTFVR
             Vector3 hp; Quaternion hr;
             if (!VRRig.HeadPose(out hp, out hr)) return;
             Transform space = hudAnchor.parent;
-            Vector3 up = space != null ? space.up : Vector3.up;
+            Vector3 up = space != null ? VRRig.SpaceRot * Vector3.up : Vector3.up;
             float dist = Mathf.Max(0.3f, Plugin.CfgHudDistance.Value);
             Vector3 fwd = hr * Vector3.forward;
             Vector3 targetPos = hp + fwd * dist + up * Plugin.CfgHudHeight.Value;
@@ -482,6 +559,14 @@ namespace FTFVR
                 hudAnchor.rotation = targetRot;
                 return;
             }
+#if EP4
+            if (VRScope.Photo)
+            {
+                // the viewfinder overlay belongs on the photo screen, which is fixed to the head
+                hudAnchor.SetPositionAndRotation(hp + fwd * dist, hr);
+                return;
+            }
+#endif
             Vector3 toHud = hudAnchor.position - hp;
             float angle = Vector3.Angle(fwd, toHud);
             float off = Mathf.Abs(toHud.magnitude - dist);
@@ -513,6 +598,18 @@ namespace FTFVR
                 if (!rt.rect.Contains(new Vector2(local.x, local.y))) continue;
                 if (best < 0f || d < best) best = d;
             }
+#if EP4
+            if (VRKeyboard.Open)
+            {
+                RectTransform rt = (RectTransform)VRKeyboard.Canvas.transform;
+                float d;
+                if (new Plane(rt.forward, rt.position).Raycast(ray, out d) && d > 0f && (best < 0f || d < best))
+                {
+                    Vector3 local = rt.InverseTransformPoint(ray.GetPoint(d));
+                    if (rt.rect.Contains(new Vector2(local.x, local.y))) best = d;
+                }
+            }
+#endif
             return best;
         }
 
@@ -581,11 +678,22 @@ namespace FTFVR
 
         public static string Describe()
         {
-            string r = "HUD " + (hudAnchor != null ? hudAnchor.position.ToString("F2") : "-");
+            string r = VRNav.Describe() + " | HUD " + (hudAnchor != null ? hudAnchor.position.ToString("F2") : "-");
             foreach (Converted cv in canvases)
                 if (cv.Canvas != null && cv.Canvas.isActiveAndEnabled)
                     r += " | " + cv.Canvas.name + " " + cv.Canvas.renderMode + " at " + cv.Rect.position.ToString("F2") + " cam " + (cv.Canvas.worldCamera != null ? cv.Canvas.worldCamera.name : "null");
             return r;
+        }
+
+        internal static Transform HudAnchor { get { return hudAnchor; } }
+
+        internal static IEnumerable<Canvas> ActiveCanvases()
+        {
+            foreach (Converted cv in canvases)
+                if (cv.Canvas != null && cv.Canvas.isActiveAndEnabled) yield return cv.Canvas;
+#if EP4
+            if (VRKeyboard.Open) yield return VRKeyboard.Canvas;
+#endif
         }
 
         internal static Camera UICam { get { return uiCam; } }
@@ -598,6 +706,9 @@ namespace FTFVR
     {
         private bool UseVR { get { return VRMod.Active && VRControllers.Right.Connected && VRUI.PointerCam != null; } }
 
+        // while the left stick marks an element, the trigger must not press it
+        private static bool TriggerClicks { get { return VRUI.Hovering || !VRNav.HasTarget; } }
+
         public override Vector2 mousePosition
         {
             get
@@ -609,17 +720,17 @@ namespace FTFVR
 
         public override bool GetMouseButtonDown(int button)
         {
-            return base.GetMouseButtonDown(button) || (UseVR && button == 0 && VRControllers.Down(VRButton.RightTrigger));
+            return base.GetMouseButtonDown(button) || (UseVR && button == 0 && ((TriggerClicks && VRControllers.Down(VRButton.RightTrigger)) || VRNav.Click(VRClick.Down)));
         }
 
         public override bool GetMouseButtonUp(int button)
         {
-            return base.GetMouseButtonUp(button) || (UseVR && button == 0 && VRControllers.Up(VRButton.RightTrigger));
+            return base.GetMouseButtonUp(button) || (UseVR && button == 0 && (VRControllers.Up(VRButton.RightTrigger) || VRNav.Click(VRClick.Up)));
         }
 
         public override bool GetMouseButton(int button)
         {
-            return base.GetMouseButton(button) || (UseVR && button == 0 && VRControllers.Get(VRButton.RightTrigger));
+            return base.GetMouseButton(button) || (UseVR && button == 0 && ((TriggerClicks && VRControllers.Get(VRButton.RightTrigger)) || VRNav.Click(VRClick.Held)));
         }
 
         public override Vector2 mouseScrollDelta
@@ -627,7 +738,7 @@ namespace FTFVR
             get
             {
                 Vector2 d = base.mouseScrollDelta;
-                if (UseVR && VRUI.Hovering && Mathf.Abs(VRControllers.Right.Stick.y) > 0.2f) d.y += VRControllers.Right.Stick.y * Plugin.CfgScrollSpeed.Value * Time.unscaledDeltaTime;
+                if (UseVR && (VRUI.Hovering || VRNav.HasTarget) && Mathf.Abs(VRControllers.Right.Stick.y) > 0.2f) d.y += VRControllers.Right.Stick.y * Plugin.CfgScrollSpeed.Value * Time.unscaledDeltaTime;
                 return d;
             }
         }

@@ -1,6 +1,6 @@
 @echo off
-rem Builds FTFVR.dll into dist\ep1 or dist\ep2\BepInEx\plugins\FTFVR\
-rem Usage:  build.cmd ["path\to\Fears to Fathom - Episode N"] [install]   (default: Episode 1)
+rem Builds FTFVR.dll into dist\ep1, dist\ep2 or dist\ep4\BepInEx\plugins\FTFVR\
+rem Usage:  build.cmd ["path\to\game folder"] [install]   (default: Episode 1)
 rem Needs: the game with BepInEx 5 installed (reference assemblies) and the .NET Framework 4 compiler (part of Windows).
 setlocal
 
@@ -19,6 +19,12 @@ if exist "%M%\UnityEngine.SubsystemsModule.dll" (
   set "DEF=-define:XRSDK"
   set "TAG=ep2"
 )
+rem Episode 4 (Ironbark Lookout, Unity 2021.3): other game classes, TextMeshPro input fields, second game assembly
+if exist "%GAME%\Fears to Fathom - Ironbark Lookout.exe" (
+  set "EXTRA=-r:"%M%\UnityEngine.SubsystemsModule.dll" -r:"%M%\UnityEngine.InputLegacyModule.dll" -r:"%M%\Assembly-CSharp-firstpass.dll" -r:"%M%\CameraFilterPackAssembly.dll" -r:"%M%\Unity.TextMeshPro.dll" -r:"%M%\UnityEngine.ScreenCaptureModule.dll" -r:"%M%\UnityEngine.AudioModule.dll" -r:"%M%\UnityEngine.TerrainModule.dll""
+  set "DEF=-define:XRSDK;EP4"
+  set "TAG=ep4"
+)
 set "OUT=%~dp0dist\%TAG%\BepInEx\plugins\FTFVR"
 
 if not exist "%M%\Assembly-CSharp.dll" (
@@ -31,7 +37,7 @@ if not exist "%B%\BepInEx.dll" (
 )
 if not exist "%OUT%" mkdir "%OUT%"
 
-"%CSC%" -nologo -target:library -optimize -nostdlib -noconfig -warn:1 %DEF% ^
+"%CSC%" -nologo -target:library -optimize -nostdlib -noconfig -warn:1 -codepage:65001 %DEF% ^
   -out:"%OUT%\FTFVR.dll" ^
   -r:"%M%\mscorlib.dll" -r:"%M%\System.dll" -r:"%M%\System.Core.dll" -r:"%M%\netstandard.dll" ^
   -r:"%M%\UnityEngine.dll" -r:"%M%\UnityEngine.CoreModule.dll" -r:"%M%\UnityEngine.PhysicsModule.dll" ^

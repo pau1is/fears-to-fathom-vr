@@ -9,13 +9,17 @@ namespace FTFVR
 {
     internal static class Locomotion
     {
+#if !EP4
         public static FirstPersonAIO Player;   // Ep1 walking player seen this frame (set by the Update prefix)
+#endif
         public static Transform Body;          // walking player's body (either game)
         public static Camera BodyCam;          // its camera
         private static Behaviour bodyScript;
         private static int playerFrame = -10;
+#if !EP4
         private static readonly FieldInfo fFollow = AccessTools.Field(typeof(FirstPersonAIO), "followAngles");
         private static readonly FieldInfo fController = AccessTools.Field(typeof(FirstPersonAIO), "controllerPauseState");
+#endif
 
         private static int turnFrame = -1;
         private static float turnDelta;
@@ -37,7 +41,10 @@ namespace FTFVR
             if (turnFrame == Time.frameCount) return turnDelta;
             turnFrame = Time.frameCount;
             turnDelta = 0f;
-            float x = VRUI.Hovering ? 0f : VRControllers.Right.Stick.x;   // pointing at a menu: the right stick scrolls instead
+            float x = VRUI.Hovering || VRNav.Captures ? 0f : VRControllers.Right.Stick.x;   // pointing at a menu: the right stick scrolls instead
+#if EP4
+            if (VRScope.Active && Mathf.Abs(VRControllers.Right.Stick.y) > Mathf.Abs(x)) x = 0f;   // binoculars: up / down zooms
+#endif
             if (Plugin.CfgSnapTurn.Value)
             {
                 if (snapArmed && Mathf.Abs(x) > 0.75f)
@@ -59,7 +66,7 @@ namespace FTFVR
         {
             // left stick -> "Horizontal" / "Vertical", turned from the look direction into the body's frame
             Vector2 s = VRControllers.Left.Stick;
-            if (s.magnitude < 0.12f) s = Vector2.zero;
+            if (s.magnitude < 0.12f || VRNav.Captures) s = Vector2.zero;   // a menu is open: the left stick picks its items
             Vector3 v = new Vector3(s.x, 0f, s.y);
             Camera cam = VRRig.Cam;
             if (cam != null && PlayerActive)
@@ -68,13 +75,12 @@ namespace FTFVR
                 string mode = Plugin.CfgMoveDirection.Value;
                 Quaternion local = Quaternion.identity;
                 bool use = true;
-                if (string.Equals(mode, "LeftHand", System.StringComparison.OrdinalIgnoreCase)) local = InputTracking.GetLocalRotation(XRNode.LeftHand);
+                if (string.Equals(mode, "LeftHand", System.StringComparison.OrdinalIgnoreCase)) local = Track.Rot(XRNode.LeftHand);
                 else if (string.Equals(mode, "Body", System.StringComparison.OrdinalIgnoreCase)) use = false;
-                else local = InputTracking.GetLocalRotation(XRNode.Head);
+                else local = Track.Rot(XRNode.Head);
                 if (use)
                 {
-                    Transform space = cam.transform.parent;
-                    Vector3 worldF = (space != null ? space.rotation : Quaternion.identity) * (local * Vector3.forward);
+                    Vector3 worldF = VRRig.SpaceRot * (local * Vector3.forward);
                     Vector3 f = Body.InverseTransformDirection(worldF);
                     f.y = 0f;
                     if (f.sqrMagnitude > 1e-4f) v = Quaternion.LookRotation(f.normalized, Vector3.up) * v;
@@ -83,7 +89,7 @@ namespace FTFVR
                 {
                     nextMoveLog = Time.unscaledTime + 1f;
                     Plugin.Log.LogInfo("Move: stick " + s.ToString("F2") + " -> body-local " + v.ToString("F2") + " body yaw " + Body.eulerAngles.y.ToString("F0")
-                        + " cam yaw " + cam.transform.eulerAngles.y.ToString("F0") + " head local yaw " + InputTracking.GetLocalRotation(XRNode.Head).eulerAngles.y.ToString("F0"));
+                        + " cam yaw " + cam.transform.eulerAngles.y.ToString("F0") + " head local yaw " + Track.Rot(XRNode.Head).eulerAngles.y.ToString("F0"));
                 }
             }
             InputShim.Move = new Vector2(v.x, v.z);
@@ -108,6 +114,7 @@ namespace FTFVR
             t.RotateAround(pivot, Vector3.up, degrees);
         }
 
+#if !EP4
         // ---------------------------------------------------------------- FirstPersonAIO hooks
 
         private static Vector3 turnPivot;
@@ -150,10 +157,15 @@ namespace FTFVR
             }
         }
 
+#endif
+
         // ---------------------------------------------------------------- room scale
 
         public static void LateUpdate()
         {
+#if EP4
+            if (Fpc != null) FpcRoomScale();
+#else
 #if XRSDK
             if (Fpc != null) { FpcRoomScale(); return; }
 #endif
@@ -181,8 +193,10 @@ namespace FTFVR
             float maxStep = 3f * Mathf.Max(Time.unscaledDeltaTime, 1f / 90f);
             if (want.magnitude > maxStep) want = want.normalized * maxStep;
             MoveBody(p, want, true);
+#endif
         }
 
+#if !EP4
         // Moves the player's rigidbody (walls stop it). keepView: shift the head joint back so the view doesn't move.
         private static void MoveBody(FirstPersonAIO p, Vector3 delta, bool keepView)
         {
@@ -200,6 +214,7 @@ namespace FTFVR
             if (rb != null) rb.position = p.transform.position;
             if (keepView && p.head != null) p.head.position -= moved;
         }
+#endif
 
         public static void OnRecenter()
         {
@@ -211,7 +226,9 @@ namespace FTFVR
         public static FirstPersonController Fpc;
         private static readonly FieldInfo fFpcCam = AccessTools.Field(typeof(FirstPersonController), "playerCamera");
         private static readonly FieldInfo fFpcCC = AccessTools.Field(typeof(FirstPersonController), "characterController");
+#if !EP4
         private static readonly FieldInfo fFpcPhone = AccessTools.Field(typeof(FirstPersonController), "escPhoneManager");
+#endif
         private static readonly FieldInfo fFpcRotZ = AccessTools.Field(typeof(FirstPersonController), "rotationZ");
         private static readonly FieldInfo fFpcBob = AccessTools.Field(typeof(FirstPersonController), "canUseHeadBop");
         private static readonly FieldInfo fFpcSway = AccessTools.Field(typeof(FirstPersonController), "canCameraSway");
@@ -221,8 +238,12 @@ namespace FTFVR
         private static bool FpcCanMove(FirstPersonController p)
         {
             if (!p.CanMove) return false;
+#if EP4
+            return GameManager.instance == null || !(GameManager.instance.isPaused || GameManager.instance.onComputer);
+#else
             escPhone ph = fFpcPhone != null ? fFpcPhone.GetValue(p) as escPhone : null;
             return ph == null || !ph.isPaused;
+#endif
         }
 
         public static void BeforeFpcUpdate(FirstPersonController p)
@@ -253,8 +274,15 @@ namespace FTFVR
                 Vector3 shift = pivot - VRRig.Cam.transform.position;
                 shift.y = 0f;
                 CharacterController cc = fFpcCC.GetValue(p) as CharacterController;
-                if (cc != null && cc.enabled && shift.sqrMagnitude > 1e-8f) cc.Move(shift);
+                if (cc != null && cc.enabled && shift.sqrMagnitude > 1e-8f) StepMove(cc, shift);
             }
+        }
+
+        // A sideways-only Move makes the controller forget it stands on the floor, and the game then ignores crouch and jump: press it down a little.
+        private static void StepMove(CharacterController cc, Vector3 delta)
+        {
+            if (cc.isGrounded) delta.y = -0.02f;
+            cc.Move(delta);
         }
 
         // room scale: the body follows the headset (CharacterController.Move = walls stop it); the view is kept in place
@@ -276,7 +304,7 @@ namespace FTFVR
             float maxStep = 3f * Mathf.Max(Time.unscaledDeltaTime, 1f / 90f);
             if (want.magnitude > maxStep) want = want.normalized * maxStep;
             Vector3 before = p.transform.position;
-            cc.Move(want);
+            StepMove(cc, want);
             Vector3 moved = p.transform.position - before;
             moved.y = 0f;
             if (moved.sqrMagnitude > 1e-10f) VRRig.Shift -= sp.InverseTransformVector(moved);

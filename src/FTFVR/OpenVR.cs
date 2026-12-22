@@ -109,6 +109,47 @@ namespace FTFVR
             }
         }
 
+        // ---- frame times as SteamVR sees them (IVRCompositor.GetFrameTiming)
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct Timing
+        {
+            public uint size, frameIndex, presents, misPresented, dropped, reprojection;
+            public double systemTime;
+            public float preSubmitGpu, postSubmitGpu, totalRenderGpu, compositorGpu, compositorCpu, compositorIdle, clientInterval, presentCall, waitForPresent,
+                submitFrame, waitGetPosesCalled, newPosesReady, newFrameReady, updateStart, updateEnd, renderStart;
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 20)] public uint[] pose;
+            public uint vsyncsReady, vsyncsToFirstView;
+        }
+        [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        private delegate bool DGetFrameTiming(ref Timing timing, uint framesAgo);
+        private static DGetFrameTiming getFrameTiming;
+        private static bool timingTried;
+        private static uint lastFrame;
+        private static readonly uint timingSize = (uint)Marshal.SizeOf(typeof(Timing));
+
+        // a new frame's rendering time on the graphics card and on the processor, ms
+        public static bool FrameTiming(out float gpu, out float cpu)
+        {
+            gpu = cpu = 0f;
+            if (!Ready) return false;
+            if (!timingTried)
+            {
+                timingTried = true;
+                int err = 0;
+                IntPtr table = GetGenericInterface("FnTable:IVRCompositor_022", ref err);
+                if (table != IntPtr.Zero && err == 0) getFrameTiming = Fn<DGetFrameTiming>(table, 8);
+            }
+            if (getFrameTiming == null) return false;
+            Timing t = new Timing { size = timingSize };
+            if (!getFrameTiming(ref t, 1) || t.frameIndex == lastFrame) return false;
+            lastFrame = t.frameIndex;
+            gpu = t.totalRenderGpu;
+            cpu = t.newFrameReady - t.newPosesReady;
+            return true;
+        }
+
         // lets Init() try again later (e.g. SteamVR was not running yet)
         public static void AllowRetry() { if (!Ready) tried = false; }
 

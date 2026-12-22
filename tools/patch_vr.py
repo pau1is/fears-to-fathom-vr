@@ -3,7 +3,7 @@
 #  * boot.config: vr-enabled=1                                           (backup: boot.config.novr.bak)
 #  * Plugins/openvr_api.dll
 #
-# Episode 2+ (Unity 2019.3+, no built-in VR): installs Valve's OpenVR XR plugin (com.valvesoftware.unity.openvr, Runtime folder)
+# Episodes 2 and 4 (Unity 2019.3+, no built-in VR): installs Valve's OpenVR XR plugin (com.valvesoftware.unity.openvr, Runtime folder)
 #  * <Data>/Plugins/x86_64/XRSDKOpenVR.dll + openvr_api.dll
 #  * <Data>/UnitySubsystems/XRSDKOpenVR/UnitySubsystemsManifest.json   (Unity registers the subsystems; the mod starts them)
 # Usage:

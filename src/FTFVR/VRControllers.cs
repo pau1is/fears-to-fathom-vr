@@ -30,6 +30,14 @@ namespace FTFVR
 
         public void Poll()
         {
+            if (Track.Sim)
+            {
+                Connected = true;
+                Stick = Left ? Track.SimLeft : Track.SimRight;
+                Trigger = Track.SimButtons.Contains(Left ? VRButton.LeftTrigger : VRButton.RightTrigger) ? 1f : 0f;
+                Grip = Track.SimButtons.Contains(Left ? VRButton.LeftGrip : VRButton.RightGrip) ? 1f : 0f;
+                return;
+            }
             uint idx = OpenVR.IndexForRole(Left ? OpenVR.RoleLeft : OpenVR.RoleRight);
             if (idx != Index)
             {
@@ -74,8 +82,8 @@ namespace FTFVR
 
         public bool Pressed(int button) { return (State.ulButtonPressed & (1UL << button)) != 0; }
 
-        public Vector3 LocalPosition { get { return InputTracking.GetLocalPosition(Node); } }
-        public Quaternion LocalRotation { get { return InputTracking.GetLocalRotation(Node); } }
+        public Vector3 LocalPosition { get { return Track.Pos(Node); } }
+        public Quaternion LocalRotation { get { return Track.Rot(Node); } }
     }
 
     internal static class VRControllers
@@ -95,7 +103,7 @@ namespace FTFVR
         {
             if (polledFrame == Time.frameCount) return;
             polledFrame = Time.frameCount;
-            if (!OpenVR.Init()) return;
+            if (!Track.Sim && !OpenVR.Init()) return;
             Left.Poll();
             Right.Poll();
             bool[] t = before; before = now; now = t;
@@ -104,6 +112,7 @@ namespace FTFVR
 
         private static bool Compute(VRButton b, bool was)
         {
+            if (Track.Sim && Track.SimButtons.Contains(b)) return true;
             switch (b)
             {
                 case VRButton.LeftTrigger: return Analog(Left.Trigger, was, TriggerOn, TriggerOff);

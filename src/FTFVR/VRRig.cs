@@ -10,6 +10,9 @@
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.XR;
+#if EP4
+using interactableObjectUI = InteractableObjectUI;
+#endif
 
 namespace FTFVR
 {
@@ -34,7 +37,35 @@ namespace FTFVR
         public static Vector3 Base;          // the current camera's original local position (head pose is added to it)
         public static Vector3 Shift;         // room-scale: how far (camera-parent space) the view is offset from Base while the body catches up
 
-        public static Vector3 TrackedHeadPosition() { return InputTracking.GetLocalPosition(XRNode.Head); }
+        // Seats and beds whose camera parent is tipped over (lying in bed): turns the tracking space upright again, keeping its heading.
+        public static Quaternion Level = Quaternion.identity;
+        public static Quaternion SpaceRot { get { return (Cam != null && Cam.transform.parent != null ? Cam.transform.parent.rotation : Quaternion.identity) * Level; } }
+
+        private static void UpdateLevel(Transform space)
+        {
+            Level = Quaternion.identity;
+            if (space == null || Vector3.Angle(space.up, Vector3.up) < 25f) return;   // cars on a slope keep their tilt
+            Vector3 f = Vector3.ProjectOnPlane(space.forward, Vector3.up);
+            if (f.sqrMagnitude < 0.05f) f = Vector3.ProjectOnPlane(space.forward.y > 0f ? -space.up : space.up, Vector3.up);
+            if (f.sqrMagnitude < 1e-4f) return;
+            Level = Quaternion.Inverse(space.rotation) * Quaternion.LookRotation(f, Vector3.up);
+        }
+
+        // Remember where the game put every camera before Unity / the headset moves it (called when a scene has loaded).
+        public static void CaptureBases(UnityEngine.SceneManagement.Scene scene)
+        {
+            foreach (GameObject go in scene.GetRootGameObjects())
+                foreach (Camera c in go.GetComponentsInChildren<Camera>(true))
+                {
+                    if (c.targetTexture != null || c.transform.parent == null || bases.ContainsKey(c.GetInstanceID())) continue;
+                    bases[c.GetInstanceID()] = c.transform.localPosition;
+                    if (!Track.Sim) XRDevice.DisableAutoXRCameraTracking(c, true);
+                    Plugin.Log.LogInfo("Camera " + Plugin.Path(c.transform) + " tag " + c.tag + " base " + c.transform.localPosition.ToString("F2") + " pitch " + c.transform.localEulerAngles.x.ToString("F0")
+                        + (c.gameObject.activeInHierarchy ? "" : " (inactive)"));
+                }
+        }
+
+        public static Vector3 TrackedHeadPosition() { return Track.Pos(XRNode.Head); }
 
         public static void Init()
         {
@@ -56,8 +87,12 @@ namespace FTFVR
             Recenter("start");
         }
 
-        public static void Recenter(string why)
+        public static void Recenter(string why, bool keepHeight = false)
         {
+            float y = Track.Pos(XRNode.Head).y;
+            keepHeight &= y < -0.25f;
+            Track.Height = keepHeight ? y : 0f;
+            Track.Recentred();
 #if XRSDK
             XRBoot.Recenter();
 #else
@@ -66,7 +101,7 @@ namespace FTFVR
             Shift = Vector3.zero;
             Locomotion.OnRecenter();
             VRUI.ResetHud();
-            Plugin.Log.LogInfo("Re-centred (" + why + ")");
+            Plugin.Log.LogInfo("Re-centred (" + why + (keepHeight ? ", ducking: height kept" : "") + ")");
         }
 
         public static void Update()
@@ -104,6 +139,7 @@ namespace FTFVR
             }
             if (Cam == null) return;
             EnsureOrigin(Cam);
+            UpdateLevel(Cam.transform.parent);
             TakeOver(Cam);
             if (Cam.transform.parent != Space || root == null)
             {
@@ -111,7 +147,7 @@ namespace FTFVR
                 Build();
                 root.transform.SetParent(Space, false);
                 root.transform.localPosition = Vector3.zero;
-                root.transform.localRotation = Quaternion.identity;
+                root.transform.localRotation = Level;
                 root.transform.localScale = Vector3.one;
             }
             UpdatePoses();
@@ -143,21 +179,21 @@ namespace FTFVR
             if (!bases.TryGetValue(id, out b))
             {
                 // Unity's auto tracking has already added the headset to the camera: take it out again
-                b = c.transform.localPosition - InputTracking.GetLocalPosition(XRNode.Head);
+                b = Track.Sim ? c.transform.localPosition : c.transform.localPosition - Track.Pos(XRNode.Head);
                 bases[id] = b;
                 XRDevice.DisableAutoXRCameraTracking(c, true);
                 Plugin.Log.LogInfo("Head tracking of " + Plugin.Path(c.transform) + " taken over, base " + b.ToString("F2"));
             }
             Base = b;
-            if (root != null) root.transform.localPosition = b + Shift;
+            if (root != null) { root.transform.localPosition = b + Shift; root.transform.localRotation = Level; }
         }
 
         // camera (and UI camera) = base + headset pose. Called several times per frame, last in onBeforeRender.
         public static void ApplyHead()
         {
             if (Cam == null || !bases.ContainsKey(Cam.GetInstanceID())) return;
-            Vector3 p = Base + Shift + InputTracking.GetLocalPosition(XRNode.Head);
-            Quaternion r = InputTracking.GetLocalRotation(XRNode.Head);
+            Vector3 p = Base + Shift + Level * Track.Pos(XRNode.Head);
+            Quaternion r = Level * Track.Rot(XRNode.Head);
             Transform t = Cam.transform;
             if (root != null && root.transform.parent == t.parent) root.transform.localPosition = Base + Shift;
             t.localPosition = p;
@@ -179,13 +215,14 @@ namespace FTFVR
         private static Camera PickCamera()
         {
             Camera m = Camera.main;
-            if (m != null && m.isActiveAndEnabled && m.stereoTargetEye != StereoTargetEyeMask.None) return m;
+            if (m != null && m.isActiveAndEnabled && m.targetTexture == null && m.stereoTargetEye != StereoTargetEyeMask.None) return m;
             // the game sometimes renders through a camera that isn't tagged MainCamera: take the deepest enabled stereo one
             Camera best = null;
             foreach (Camera c in Camera.allCameras)
             {
-                if (c.targetTexture != null || c.stereoTargetEye == StereoTargetEyeMask.None) continue;
-                if (best == null || c.depth > best.depth) best = c;
+                if (c.targetTexture != null || c.stereoTargetEye == StereoTargetEyeMask.None || c == VRUI.UICam) continue;
+                bool tagged = c.CompareTag("MainCamera"), bestTagged = best != null && best.CompareTag("MainCamera");
+                if (best == null || (tagged && !bestTagged) || (tagged == bestTagged && c.depth > best.depth)) best = c;
             }
             return best;
         }
@@ -268,11 +305,17 @@ namespace FTFVR
             bool show = Plugin.CfgShowHands.Value;
             bool holding = Plugin.CfgItemsInHand.Value && HeldItems.Holding;
             Transform itemHand = holding ? HeldItems.Hand : null;
+#if EP4
+            bool leftFree = !Plugin.CfgItemsInHand.Value || !HeldItems.HandBusy(true), rightFree = !Plugin.CfgItemsInHand.Value || !HeldItems.HandBusy(false);
+            SetVisible(LeftHand, show && VRControllers.Left.Connected && leftFree && !Scoped);
+            SetVisible(RightHand, show && VRControllers.Right.Connected && rightFree && !Scoped);
+#else
             SetVisible(LeftHand, show && VRControllers.Left.Connected && itemHand != LeftHand);
             SetVisible(RightHand, show && VRControllers.Right.Connected && itemHand != RightHand);
+#endif
             if (laser != null)
             {
-                laser.enabled = Plugin.CfgLaser.Value && VRControllers.Right.Connected && Cam != null;
+                laser.enabled = Plugin.CfgLaser.Value && VRControllers.Right.Connected && Cam != null && !Scoped && !VRNav.HasTarget;
                 float len = laserLength;
                 if (laser.enabled)
                 {
@@ -376,6 +419,12 @@ namespace FTFVR
             return true;
         }
 
+#if EP4
+        private static bool Scoped { get { return VRScope.Active; } }
+#else
+        private const bool Scoped = false;
+#endif
+
         private static float NonZero(float v) { return Mathf.Abs(v) < 1e-6f ? 1f : v; }
 
         private static bool dotOn;
@@ -402,14 +451,22 @@ namespace FTFVR
         private static void Place(Transform hand, XRNode node, bool connected)
         {
             if (!connected) return;
-            hand.localPosition = InputTracking.GetLocalPosition(node);
-            hand.localRotation = InputTracking.GetLocalRotation(node);
+            hand.localPosition = Track.Pos(node);
+            hand.localRotation = Track.Rot(node);
         }
 
         // late pose update right before rendering = less lag of the hands
         private static void OnBeforeRender()
         {
-            try { if (VRMod.Active) { ApplyHead(); UpdatePoses(); } }
+            try
+            {
+                if (!VRMod.Active) return;
+                ApplyHead();
+                UpdatePoses();
+#if EP4
+                VRScope.Place();
+#endif
+            }
             catch (System.Exception) { }
         }
 
@@ -419,8 +476,8 @@ namespace FTFVR
             pos = Vector3.zero; rot = Quaternion.identity;
             if (Cam == null) return false;
             Transform space = Cam.transform.parent;
-            Vector3 lp = Base + Shift + InputTracking.GetLocalPosition(XRNode.Head);
-            Quaternion lr = InputTracking.GetLocalRotation(XRNode.Head);
+            Vector3 lp = Base + Shift + Level * Track.Pos(XRNode.Head);
+            Quaternion lr = Level * Track.Rot(XRNode.Head);
             pos = space != null ? space.TransformPoint(lp) : lp;
             rot = space != null ? space.rotation * lr : lr;
             return true;
@@ -433,7 +490,7 @@ namespace FTFVR
             HeadPose(out hp, out hr);
             Transform t = Cam.transform;
             return "Rig: cam " + Plugin.Path(t) + " world " + t.position.ToString("F2") + " local " + t.localPosition.ToString("F2")
-                + " fwd " + t.forward.ToString("F2") + " | tracked head " + InputTracking.GetLocalPosition(XRNode.Head).ToString("F2")
+                + " fwd " + t.forward.ToString("F2") + " | tracked head " + Track.Pos(XRNode.Head).ToString("F2")
                 + " -> world " + hp.ToString("F2") + " fwd " + (hr * Vector3.forward).ToString("F2")
                 + " | R hand " + (RightHand != null ? RightHand.position.ToString("F2") : "-") + " conn " + VRControllers.Right.Connected
                 + " laser " + (laser != null && laser.enabled) + " | " + VRUI.Describe();

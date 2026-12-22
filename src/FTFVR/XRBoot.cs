@@ -35,6 +35,11 @@ namespace FTFVR
 
         public static bool Start()
         {
+            if (Track.Sim)
+            {
+                Plugin.Log.LogInfo("VR simulation without a headset (-vrsim)");
+                return false;
+            }
             if (Plugin.FlatRequested())
             {
                 Plugin.Log.LogInfo("Flat screen mode (command line): VR not started");

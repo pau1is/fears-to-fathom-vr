@@ -38,6 +38,9 @@ namespace FTFVR
                 Grip = Track.SimButtons.Contains(Left ? VRButton.LeftGrip : VRButton.RightGrip) ? 1f : 0f;
                 return;
             }
+#if XRSDK
+            if (XRBoot.Meta) { PollMeta(); return; }
+#endif
             uint idx = OpenVR.IndexForRole(Left ? OpenVR.RoleLeft : OpenVR.RoleRight);
             if (idx != Index)
             {
@@ -57,6 +60,29 @@ namespace FTFVR
             Trigger = triggerAxis >= 0 ? State.Axis(triggerAxis).x : (Pressed(OpenVR.BtnAxis1) ? 1f : 0f);
             Grip = gripAxis >= 0 ? State.Axis(gripAxis).x : (Pressed(OpenVR.BtnGrip) ? 1f : 0f);
         }
+
+#if XRSDK
+        // Meta's runtime through Unity's input devices; buttons are filed under the SteamVR numbers used below
+        private void PollMeta()
+        {
+            InputDevice d = InputDevices.GetDeviceAtXRNode(Node);
+            bool tracked, on;
+            Connected = d.isValid && (!d.TryGetFeatureValue(CommonUsages.isTracked, out tracked) || tracked);
+            State = new VRControllerState();
+            Stick = Vector2.zero;
+            Trigger = Grip = 0f;
+            if (!d.isValid) return;
+            if (Type != d.name) { Type = d.name; Plugin.Log.LogInfo((Left ? "Left" : "Right") + " controller '" + Type + "' (Meta)"); }
+            d.TryGetFeatureValue(CommonUsages.primary2DAxis, out Stick);
+            d.TryGetFeatureValue(CommonUsages.trigger, out Trigger);
+            d.TryGetFeatureValue(CommonUsages.grip, out Grip);
+            if (d.TryGetFeatureValue(CommonUsages.primaryButton, out on) && on) State.ulButtonPressed |= 1UL << OpenVR.BtnA;
+            if (d.TryGetFeatureValue(CommonUsages.secondaryButton, out on) && on) State.ulButtonPressed |= 1UL << OpenVR.BtnAppMenu;
+            if (d.TryGetFeatureValue(CommonUsages.primary2DAxisClick, out on) && on) State.ulButtonPressed |= 1UL << OpenVR.BtnAxis0;
+            if (d.TryGetFeatureValue(CommonUsages.menuButton, out on) && on) State.ulButtonPressed |= 1UL << MenuButton;
+        }
+#endif
+        public const int MenuButton = 40;
 
         private void DetectAxes()
         {
@@ -103,7 +129,11 @@ namespace FTFVR
         {
             if (polledFrame == Time.frameCount) return;
             polledFrame = Time.frameCount;
+#if XRSDK
+            if (!Track.Sim && !XRBoot.Meta && !OpenVR.Init()) return;
+#else
             if (!Track.Sim && !OpenVR.Init()) return;
+#endif
             Left.Poll();
             Right.Poll();
             bool[] t = before; before = now; now = t;
@@ -124,7 +154,7 @@ namespace FTFVR
                 // Oculus Touch / Index under SteamVR legacy input: A/X = k_EButton_A, B/Y = ApplicationMenu
                 case VRButton.X: return Left.Pressed(OpenVR.BtnA);
                 case VRButton.Y: return Left.Pressed(OpenVR.BtnAppMenu);
-                case VRButton.LeftMenu: return Left.Pressed(OpenVR.BtnAppMenu);
+                case VRButton.LeftMenu: return Left.Pressed(OpenVR.BtnAppMenu) || Left.Pressed(VRHand.MenuButton);
                 case VRButton.A: return Right.Pressed(OpenVR.BtnA);
                 case VRButton.B: return Right.Pressed(OpenVR.BtnAppMenu);
                 case VRButton.LeftStickUp: return Analog(Left.Stick.y, was, StickOn, StickOff);

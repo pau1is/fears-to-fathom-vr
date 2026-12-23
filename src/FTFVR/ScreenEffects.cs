@@ -16,6 +16,7 @@ namespace FTFVR
         private static readonly HashSet<int> logged = new HashSet<int>();
         private static string lastMode;
         private static bool lastNoBlur;
+        private static Camera lastCam;
 
         // postVHSPro fields switched off in "Light" mode
         private static readonly string[] vhsOff = {
@@ -27,7 +28,10 @@ namespace FTFVR
         public static void Update()
         {
             string mode = Plugin.CfgVhs.Value;
+            Camera cam0 = VRRig.Cam;
             bool noBlur = Plugin.CfgNoBlurEffects.Value;
+            Grain(cam0);
+            if (cam0 != lastCam) { lastCam = cam0; nextScan = 0f; }   // at once, not a second later
             if (mode != lastMode || noBlur != lastNoBlur) { lastMode = mode; lastNoBlur = noBlur; nextScan = 0f; logged.Clear(); }
             if (Time.unscaledTime < nextScan) return;
             nextScan = Time.unscaledTime + 1f;
@@ -42,6 +46,10 @@ namespace FTFVR
                 if (b.GetType().Name == "postVHSPro") Vhs(b, mode);
             }
 
+#if EP4
+            // cameras that are not part of the player: things held up in front of the view and such
+            foreach (postVHSPro v in UnityEngine.Object.FindObjectsOfType<postVHSPro>()) Vhs(v, mode);
+#endif
             if (!noBlur) return;
             foreach (PostProcessLayer l in top.GetComponentsInChildren<PostProcessLayer>(true))
             {
@@ -54,7 +62,7 @@ namespace FTFVR
             foreach (PostProcessVolume v in UnityEngine.Object.FindObjectsOfType<PostProcessVolume>())
             {
                 PostProcessProfile p = v.sharedProfile;
-                if (p == null) continue;
+                if (p == null || v == grainVolume) continue;
                 string off = "";
                 off += Off<DepthOfField>(p, "depth of field");
                 off += Off<MotionBlur>(p, "motion blur");
@@ -65,6 +73,44 @@ namespace FTFVR
             }
         }
 
+        // ---- film grain of our own: a global volume on a layer the camera's post-processing listens to
+        private static PostProcessVolume grainVolume;
+        private static Grain grain;
+
+        private static void Grain(Camera cam)
+        {
+            float amount = Mathf.Clamp01(Plugin.CfgGrain.Value);
+            if (amount <= 0f || cam == null)
+            {
+                if (grainVolume != null) grainVolume.enabled = false;
+                return;
+            }
+            PostProcessLayer layer = cam.GetComponent<PostProcessLayer>();
+            if (layer == null || layer.volumeLayer.value == 0) return;
+            if (grainVolume == null)
+            {
+                grain = ScriptableObject.CreateInstance<Grain>();
+                grain.enabled.Override(true);
+                grain.colored.Override(false);
+                PostProcessProfile p = ScriptableObject.CreateInstance<PostProcessProfile>();
+                p.settings.Add(grain);
+                GameObject go = new GameObject("FTFVR_Grain");
+                UnityEngine.Object.DontDestroyOnLoad(go);
+                grainVolume = go.AddComponent<PostProcessVolume>();
+                grainVolume.isGlobal = true;
+                grainVolume.priority = 1000f;
+                grainVolume.sharedProfile = p;
+                Plugin.Log.LogInfo("Effects: film grain " + amount.ToString("F2"));
+            }
+            int mask = layer.volumeLayer.value;
+            if ((mask & (1 << grainVolume.gameObject.layer)) == 0)
+                for (int i = 0; i < 32; i++) if ((mask & (1 << i)) != 0) { grainVolume.gameObject.layer = i; grainVolume.enabled = false; break; }
+            grainVolume.enabled = true;
+            grain.intensity.Override(amount);
+            grain.size.Override(Mathf.Clamp(Plugin.CfgGrainSize.Value, 0.3f, 3f));
+            grain.lumContrib.Override(0.6f);     // less grain in bright places, like film
+        }
+
         private static string Off<T>(PostProcessProfile p, string name) where T : PostProcessEffectSettings
         {
             T s;
@@ -73,14 +119,17 @@ namespace FTFVR
             return " " + name;
         }
 
+        private static readonly HashSet<MonoBehaviour> vhsStopped = new HashSet<MonoBehaviour>();
+
         private static void Vhs(MonoBehaviour b, string mode)
         {
             bool full = string.Equals(mode, "Full", StringComparison.OrdinalIgnoreCase);
             bool off = string.Equals(mode, "Off", StringComparison.OrdinalIgnoreCase);
+            if (!off && vhsStopped.Remove(b)) b.enabled = true;   // switched back in the settings
             if (full) return;
             if (off)
             {
-                if (b.enabled) { b.enabled = false; Note(b, "off"); }
+                if (b.enabled) { b.enabled = false; vhsStopped.Add(b); Note(b, "off"); }
                 return;
             }
             // Light

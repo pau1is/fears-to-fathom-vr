@@ -40,9 +40,11 @@ namespace FTFVR
         internal static ConfigEntry<float> CfgTextResolution;
         internal static ConfigEntry<string> CfgCanvasScale;
         internal static ConfigEntry<string> CfgVhs;
+        internal static ConfigEntry<float> CfgGrain, CfgGrainSize;
 #if EP4
         internal static ConfigEntry<string> CfgPerformance;
         internal static ConfigEntry<bool> CfgAutoResolution;
+        internal static ConfigEntry<string> CfgRuntime;
 #endif
         internal static ConfigEntry<bool> CfgNoBlurEffects;
         internal static ConfigEntry<float> CfgHudFollowAngle;
@@ -109,17 +111,27 @@ namespace FTFVR
             CfgRenderScale = Config.Bind("Graphics", "RenderScale", 1.0f, "Eye texture resolution multiplier (1 = SteamVR's recommended size). Higher = sharper, slower.");
 #if EP4
             CfgPerformance = Config.Bind("Graphics", "Performance", "Balanced", "Original = the game's own settings; Balanced = cheaper landscape and distant shadows, hardly visible; Fast = shorter shadows, simpler trees.");
-            CfgAutoResolution = Config.Bind("Graphics", "AutoResolution", true, "Lower the resolution (down to 70% of RenderScale) while the graphics card can't keep up, e.g. in tall grass, and raise it again afterwards.");
+            CfgRuntime = Config.Bind("VR", "Runtime", "Auto", "Auto = Meta Horizon Link directly, SteamVR only if it is already running or Link isn't there; Meta = only Meta Horizon Link; SteamVR = only SteamVR. Takes effect at the next start.");
+            CfgAutoResolution = Config.Bind("Graphics", "AutoResolution", false, "Lower the resolution (down to 80% of RenderScale) and use at most 2x MSAA while the graphics card can't keep up, e.g. in tall grass; raise both (up to 112%) where there is time.");
 #endif
             CfgMsaa = Config.Bind("Graphics", "MSAA",
-#if EP4
-                2,
-#else
-                4,
-#endif
-                 "Anti-aliasing samples for the headset image (0, 2, 4, 8). Smoother edges, slower.");
+4,  "Anti-aliasing samples for the headset image (0, 2, 4, 8). Smoother edges, slower.");
             CfgTextResolution = Config.Bind("UI", "TextResolution", 2000f, "Pixels across the HUD width that menu / dialogue / phone text is drawn with. Higher = sharper text.");
-            CfgVhs = Config.Bind("Graphics", "VHS", "Full", "The game's VHS screen effect: Full (as on the monitor), Light (colour only, sharper in VR), Off.");
+            CfgVhs = Config.Bind("Graphics", "VHS",
+#if EP4
+                "Light",
+#else
+                "Full",
+#endif
+                "The game's VHS screen effect: Full (as on the monitor), Light (colour only, sharper in VR), Off.");
+            CfgGrain = Config.Bind("Graphics", "Grain",
+#if EP4
+                0.2f,
+#else
+                0f,
+#endif
+                "Film grain over the picture, 0 = none ... 1 = strong. Doesn't blur, unlike VHS.");
+            CfgGrainSize = Config.Bind("Graphics", "GrainSize", 1f, "Size of the grains, 0.3 - 3.");
             CfgNoBlurEffects = Config.Bind("Graphics", "NoBlurEffects", true, "Turn off temporal AA, depth of field, motion blur, lens distortion, chromatic aberration and grain in VR.");
             CfgCanvasScale = Config.Bind("UI", "CanvasScale",
 #if XRSDK
@@ -355,7 +367,18 @@ namespace FTFVR
             if (w > workMax) workMax = w;
             if (dt > 16f) late++;
             float gpu, cpu;
-            if (!Track.Sim && OpenVR.FrameTiming(out gpu, out cpu)) 
+            bool measured = false;
+            gpu = cpu = 0f;
+#if XRSDK
+            if (XRBoot.Meta)
+            {
+                measured = XRBoot.Display != null && XRBoot.Display.TryGetAppGPUTimeLastFrame(out gpu) && gpu > 0f;
+                if (gpu < 0.2f) gpu *= 1000f;   // seconds
+            }
+            else
+#endif
+            measured = !Track.Sim && OpenVR.FrameTiming(out gpu, out cpu);
+            if (measured)
             {
                 timed++; gpuSum += gpu; cpuSum += cpu;
 #if EP4
@@ -364,13 +387,21 @@ namespace FTFVR
                 Perf.Frame(gpu, 1000f / hz);
 #endif
             }
+            else gpu = cpu = 0f;
+#if EP4
+            Perf.Diagnose(gpu, cpu);
+#endif
         }
 
         private static string FrameReport()
         {
             if (frames == 0) return "";
             string s = ", fps " + (frames * 1000f / time).ToString("F0") + ", late frames " + (100 * late / frames) + "%, longest " + longest.ToString("F0") + " ms, mod " + (workSum / frames).ToString("F2") + " (max " + workMax.ToString("F1") + ") ms";
-            if (timed > 0) s += ", SteamVR: GPU " + (gpuSum / timed).ToString("F1") + " CPU " + (cpuSum / timed).ToString("F1") + " ms";
+            bool meta = false;
+#if XRSDK
+            meta = XRBoot.Meta;
+#endif
+            if (timed > 0) s += (meta ? ", Meta: GPU " : ", SteamVR: GPU ") + (gpuSum / timed).ToString("F1") + " CPU " + (cpuSum / timed).ToString("F1") + " ms";
             frames = late = timed = 0; time = longest = gpuSum = cpuSum = workMax = 0f; workSum = 0;
             return s;
         }
@@ -380,7 +411,7 @@ namespace FTFVR
         {
             float scale = Mathf.Clamp(Plugin.CfgRenderScale.Value, 0.5f, 2.5f);
 #if EP4
-            scale *= Perf.Scale;
+            scale *= Perf.Scale * Perf.TestScale;
 #endif
             if (scale != appliedScale)
             {
@@ -391,7 +422,11 @@ namespace FTFVR
             }
             int msaa = Plugin.CfgMsaa.Value;
             msaa = msaa >= 8 ? 8 : msaa >= 4 ? 4 : msaa >= 2 ? 2 : 1;
-            if (msaa != appliedMsaa)
+#if EP4
+            msaa = Mathf.Min(msaa, Perf.MaxMsaa);
+#endif
+            // the game sets its own quality level (without anti-aliasing) when a scene loads
+            if (msaa != appliedMsaa || QualitySettings.antiAliasing != (msaa > 1 ? msaa : 0))
             {
                 appliedMsaa = msaa;
                 QualitySettings.antiAliasing = msaa > 1 ? msaa : 0;

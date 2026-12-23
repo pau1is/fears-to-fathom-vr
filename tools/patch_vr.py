@@ -9,6 +9,7 @@
 # Usage:
 #   python -I tools/patch_vr.py "D:\...\Fears to Fathom - Episode 1" path\to\openvr_api.dll
 #   python -I tools/patch_vr.py "D:\...\Fears to Fathom - Episode 2" --xr path\to\openvr-xr-package\Runtime
+#   python -I tools/patch_vr.py "D:\...\Fears to Fathom - Ironbark Lookout" --meta path\to\com.unity.xr.oculus\Runtime path\to\newer\OVRPlugin.dll   (Meta Horizon Link without SteamVR)
 #   python -I tools/patch_vr.py "D:\...\Fears to Fathom - Episode N" --restore
 import os
 import shutil
@@ -67,10 +68,15 @@ XR_FILES = [("x64/XRSDKOpenVR.dll", "Plugins/x86_64/XRSDKOpenVR.dll"),
             ("x64/openvr_api.dll", "Plugins/x86_64/openvr_api.dll"),
             ("UnitySubsystemsManifest.json", "UnitySubsystems/XRSDKOpenVR/UnitySubsystemsManifest.json")]
 
+# Meta Horizon Link without SteamVR (Episode 4): Unity's Oculus XR plugin 3.4.1 (com.unity.xr.oculus, Runtime folder)
+META_FILES = [("x64/OculusXRPlugin.dll", "Plugins/x86_64/OculusXRPlugin.dll"),
+              ("x64/OVRPlugin.dll", "Plugins/x86_64/OVRPlugin.dll"),
+              ("UnitySubsystemsManifest.json", "UnitySubsystems/OculusXRPlugin/UnitySubsystemsManifest.json")]
 
-def patch_xr(game, runtime):
+
+def patch_xr(game, runtime, files=XR_FILES):
     d = data_dir(game)
-    for src, dst in XR_FILES:
+    for src, dst in files:
         dst = os.path.join(d, dst)
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         shutil.copy2(os.path.join(runtime, src), dst)
@@ -79,7 +85,7 @@ def patch_xr(game, runtime):
 
 def restore(game):
     d = data_dir(game)
-    for _, dst in XR_FILES:
+    for _, dst in XR_FILES + META_FILES:
         dst = os.path.join(d, dst)
         if os.path.exists(dst):
             os.remove(dst)
@@ -102,5 +108,10 @@ if __name__ == "__main__":
         restore(sys.argv[1])
     elif sys.argv[2] == "--xr":
         patch_xr(sys.argv[1], sys.argv[3])
+    elif sys.argv[2] == "--meta":
+        patch_xr(sys.argv[1], sys.argv[3], META_FILES)
+        if len(sys.argv) > 4:   # newer OVRPlugin.dll: the one in 3.4.1 does not know the Quest 3 controllers
+            shutil.copy2(sys.argv[4], os.path.join(data_dir(sys.argv[1]), META_FILES[1][1]))
+            print("copied", sys.argv[4], "->", META_FILES[1][1])
     else:
         patch(sys.argv[1], sys.argv[2])

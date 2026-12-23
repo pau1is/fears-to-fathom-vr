@@ -49,9 +49,40 @@ namespace FTFVR
         private static Vector3 simOrigin;
         public static void Recentred() { if (Sim) simOrigin = simPos[XRNode.Head]; }
 
+#if XRSDK
+        // Meta's runtime: re-centring is done here, and the controllers get the zero pose they have in SteamVR
+        // (pitched up 39.4 degrees, see SteamVR's rendermodels/oculus_quest_plus_controller_right json; origin 5.5 cm further ahead).
+        private static Vector3 origin;
+        private static Quaternion originYaw = Quaternion.identity;
+        private static readonly Quaternion metaTilt = Quaternion.Euler(-39.4f, 0f, 0f);
+
+        public static void SoftRecenter()
+        {
+            origin = MetaPos(XRNode.Head);
+            Vector3 f = MetaRot(XRNode.Head) * Vector3.forward;
+            f.y = 0f;
+            if (f.sqrMagnitude > 0.01f) originYaw = Quaternion.LookRotation(f);
+        }
+
+        private static Quaternion MetaRot(XRNode n)
+        {
+            Quaternion q = InputTracking.GetLocalRotation(n);
+            return n == XRNode.LeftHand || n == XRNode.RightHand ? q * metaTilt : q;
+        }
+
+        private static Vector3 MetaPos(XRNode n)
+        {
+            Vector3 p = InputTracking.GetLocalPosition(n);
+            return n == XRNode.LeftHand || n == XRNode.RightHand ? p + MetaRot(n) * new Vector3(0f, 0f, 0.055f) : p;
+        }
+#endif
+
         public static Vector3 Pos(XRNode n)
         {
             Vector3 up = new Vector3(0f, Height, 0f);
+#if XRSDK
+            if (XRBoot.Meta) return Quaternion.Inverse(originYaw) * (MetaPos(n) - origin) + up;
+#endif
             if (!Sim) return InputTracking.GetLocalPosition(n) + up;
             Vector3 v;
             return (simPos.TryGetValue(n, out v) ? v : Vector3.zero) - simOrigin + up;
@@ -59,6 +90,9 @@ namespace FTFVR
 
         public static Quaternion Rot(XRNode n)
         {
+#if XRSDK
+            if (XRBoot.Meta) return Quaternion.Inverse(originYaw) * MetaRot(n);
+#endif
             if (!Sim) return InputTracking.GetLocalRotation(n);
             Quaternion q;
             return simRot.TryGetValue(n, out q) ? q : Quaternion.identity;
@@ -86,7 +120,7 @@ namespace FTFVR
         private static float eyeScale = 1f;
         private static RenderTexture NewEye(float scale)
         {
-            return new RenderTexture((int)(eyeW * scale), (int)(eyeH * scale), 24, RenderTextureFormat.DefaultHDR) { antiAliasing = Mathf.Max(1, Plugin.CfgMsaa.Value) };
+            return new RenderTexture((int)(eyeW * scale), (int)(eyeH * scale), 24, RenderTextureFormat.DefaultHDR) { antiAliasing = Mathf.Max(1, QualitySettings.antiAliasing) };
         }
         private static Camera hidden;
         private static int hiddenMask;
@@ -103,7 +137,7 @@ namespace FTFVR
             {
 #if EP4
                 Perf.Frame(Time.unscaledDeltaTime * 1000f, 1000f / 72f);
-                if (eyeScale != Perf.Scale) { eyeScale = Perf.Scale; eye.Release(); eye = NewEye(eyeScale); }
+                if (eyeScale != Perf.Scale || eye.antiAliasing != Mathf.Max(1, QualitySettings.antiAliasing)) { eyeScale = Perf.Scale; eye.Release(); eye = NewEye(eyeScale); }
 #endif
                 Camera c = VRRig.Cam;
                 for (int i = 0; i < 2; i++) { c.targetTexture = eye; c.Render(); }
@@ -274,6 +308,19 @@ namespace FTFVR
                     foreach (Camera co in Camera.allCameras) Plugin.Log.LogInfo("SIM = camera " + Plugin.Path(co.transform) + " eye " + co.stereoTargetEye + " far " + co.farClipPlane + " depthMode " + co.depthTextureMode + " path " + co.actualRenderingPath + " occl " + co.useOcclusionCulling + (co.targetTexture != null ? " -> " + co.targetTexture.width + "x" + co.targetTexture.height : ""));
                     break;
                 case "face": simRot[XRNode.Head] = Quaternion.Inverse(SpaceNow()) * Quaternion.LookRotation(new Vector3(F(p[1]), F(p[2]), F(p[3]))); break;
+                case "camget":  // camget Component field value
+                    Component cg = VRRig.Cam.GetComponent(p[1]); FieldInfo cf = cg.GetType().GetField(p[2], BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+                    cf.SetValue(cg, cf.FieldType.IsEnum ? Enum.Parse(cf.FieldType, p[3]) : Convert.ChangeType(p[3], cf.FieldType, CultureInfo.InvariantCulture));
+                    break;
+                case "filters": // image effect components of the player's camera with their settings
+                    foreach (MonoBehaviour fb in VRRig.Cam.GetComponents<MonoBehaviour>())
+                    {
+                        string fs = "";
+                        foreach (FieldInfo ff in fb.GetType().GetFields(BindingFlags.Public | BindingFlags.Instance))
+                            if (ff.FieldType == typeof(bool) || ff.FieldType == typeof(float) || ff.FieldType == typeof(int) || ff.FieldType.IsEnum) fs += " " + ff.Name + "=" + ff.GetValue(fb);
+                        Plugin.Log.LogInfo("SIM = filter " + fb.GetType().Name + (fb.enabled ? "" : " (off)") + (fb.enabled ? fs : ""));
+                    }
+                    break;
                 case "body":
                     CharacterController bc = UnityEngine.Object.FindObjectOfType<CharacterController>();
                     Plugin.Log.LogInfo("SIM = body height " + bc.height.ToString("F2") + " grounded " + bc.isGrounded + " eyes " + VRRig.Cam.transform.position.y.ToString("F2") + " matches " + UnityEngine.Object.FindObjectsOfType<MatchStick>().Length + " dot " + GameManager.instance.uIManager.interactableObjectUI.dot.enabled + " state " + GameManager.instance.watchTowerManager.state + " inTransition " + GameManager.instance.uIManager.inTransition + " stove open " + GameManager.instance.watchTowerManager.isStoveOpen + " gas " + GameManager.instance.watchTowerManager.gasOnWood + " fire " + GameManager.instance.watchTowerManager.fireLit);

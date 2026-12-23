@@ -83,8 +83,10 @@ You can change all of these with `Input.Bindings` in the config.
      - Backups are saved as `*.novr.bak`.
    - **Episodes 2 and 4:** `python -I tools/patch_vr.py "<game folder>" --xr path\to\com.valvesoftware.unity.openvr\Runtime`
      - Uses the `Runtime` folder of the [OpenVR XR plugin](https://github.com/ValveSoftware/unity-xr-plugin/releases) package.
+   - **Episode 4 without SteamVR (optional):** also run `python -I tools/patch_vr.py "<game folder>" --meta path\to\com.unity.xr.oculus\Runtime path\to\OVRPlugin.dll`. Use the `Runtime` folder of Unity's Oculus XR plugin 3.4.1 and `Runtime/x64/OVRPlugin.dll` of version 4.5.6. The game then runs directly on Meta Horizon Link.
    - To undo: `python -I tools/patch_vr.py "<folder>" --restore`.
 4. Start SteamVR, then start the game.
+   - **Episode 4 on Meta Horizon Link:** turn on Link in the headset, leave SteamVR closed and start the game. If SteamVR is already running, the game uses it. `Runtime` in the `[VR]` section of the settings file forces `Meta` or `SteamVR`. On Meta Horizon Link the picture is tested with a Quest 3; the controllers are not confirmed yet.
 
 ## Playing on a flat screen
 

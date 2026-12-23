@@ -54,11 +54,24 @@ Measured with `-vrsim` and two extra 2064x2272 views per frame (`eyes`, `perf` c
 | Place | Game settings, MSAA 4x | Balanced, MSAA 2x, automatic resolution |
 |---|---|---|
 | Tower | 13-15 ms | 9-10 ms |
-| Tall grass near the start of the trail | 27 ms | 11-12 ms (at 70%) |
+| Tall grass near the start of the trail | 27 ms | 11-12 ms (at 80%, VHS off) |
 | Stairs, shack | 15 ms | 9-10 ms |
 
 The first column also includes drawing the small window, about 2-3 ms.
 
 - Processor: terrain (heightmap patches without instancing), 4-cascade shadows up to 150 m, 4647 trees. `Perf.cs`: `drawInstanced`, pixel error 10, 2 cascades, 80 m, LOD bias 1.5.
-- Graphics card: grass and trees up close (pixels). `Perf.Frame` lowers the eye texture to 90 / 80 / 70% while the card needs more than 80% of the frame, using SteamVR's frame timing.
-- VHS, ambient occlusion, bloom, SMAA: no measurable difference.
+- Graphics card: grass and trees up close (pixels). With `AutoResolution` on (off by default, at the user's request) `Perf.Frame` moves the eye texture between 80% and 125% (and MSAA between 2x and 4x) to keep the card below about 84% of the frame, using SteamVR's frame timing.
+- Measured with twice the pixels, so that only the graphics card counts (tower, 11.7 ms without VHS): MSAA 4x +6 ms, 2x +2.3 ms; VHS 1.7 ms; HDR 3 ms, but without it dark areas turn into coloured blotches; ambient occlusion and bloom nothing.
+- In the headset (user's log) the card needs more than in the simulation: 9-11 ms at 70-80% resolution with VHS on.
+- The game applies its own quality level on scene load and sets `QualitySettings.antiAliasing` to 0: the mod sets it again.
+- SMAA hardly works here: the picture is still very dark when it runs (`BrightContrastSaturation` brightens it 2.5 times afterwards), so it finds no edges.
+- In the headset SteamVR reports about 12.5 ms of processor time in the tower where the simulation needs 5.6. Pressing both sticks for 2 s runs `Perf.Diagnose`: it switches parts off one by one for 30 s and logs `DIAG` lines.
+
+## Meta Horizon Link without SteamVR
+
+- `XRBoot.StartMeta` starts Unity's Oculus XR plugin 3.4.1 ("oculus display" / "oculus input"). OVRPlugin uses OpenXR; `XR_RUNTIME_JSON` is set for the game's process when the system's active runtime is not Meta's.
+- `XR_ERROR_FORM_FACTOR_UNAVAILABLE` in Player.log: Link is not connected. The mod then tries SteamVR, then the flat screen.
+- Controllers come from `InputDevices`. Their poses are turned to SteamVR's zero pose (`Track.MetaRot`, 39.4 degrees up, 5.5 cm ahead), so hand and item offsets are the same for both runtimes.
+- Re-centring is done in `Track.SoftRecenter`.
+- First headset run (2026-12-23, OVRPlugin 1.78 from the 3.4.1 package): picture and frame rate good, but controllers had no pose and no buttons. 1.78 does not know the Quest 3 controller profile (`touch_controller_plus`), so OVRPlugin 1.207 from package 4.5.6 is installed instead; it has all 87 functions OculusXRPlugin 3.4.1 needs. Not confirmed in the headset yet.
+- `Meta: input focus ...` log lines (`XRBoot.InputState`, every 5 s until both controllers are tracked) show whether controller data is missing in Meta's library or in Unity's input devices.

@@ -8,7 +8,7 @@ A 6DOF VR mod with motion controllers for **Fears to Fathom**, built as a BepInE
 | 2 – Norwood Hitchhike | 2020.3 | Valve's OpenVR XR plugin is added; the mod starts it itself (the game has no XR Management) |
 | 4 – Ironbark Lookout | 2021.3 | Same as Episode 2 |
 
-Episodes 1 and 2 are tested with a Quest 3 over Link + SteamVR. Episode 4 has so far only been checked on a flat screen with simulated controllers.
+Episodes 1 and 2 are tested with a Quest 3 over Link + SteamVR. Episode 4 is tested with a Quest 3 over Link, with SteamVR and directly on Meta Horizon Link.
 
 ## Features
 
@@ -86,7 +86,7 @@ You can change all of these with `Input.Bindings` in the config.
    - **Episode 4 without SteamVR (optional):** also run `python -I tools/patch_vr.py "<game folder>" --meta path\to\com.unity.xr.oculus\Runtime path\to\OVRPlugin.dll`. Use the `Runtime` folder of Unity's Oculus XR plugin 3.4.1 and `Runtime/x64/OVRPlugin.dll` of version 4.5.6. The game then runs directly on Meta Horizon Link.
    - To undo: `python -I tools/patch_vr.py "<folder>" --restore`.
 4. Start SteamVR, then start the game.
-   - **Episode 4 on Meta Horizon Link:** turn on Link in the headset, leave SteamVR closed and start the game. If SteamVR is already running, the game uses it. `Runtime` in the `[VR]` section of the settings file forces `Meta` or `SteamVR`. On Meta Horizon Link the picture is tested with a Quest 3; the controllers are not confirmed yet.
+   - **Episode 4 on Meta Horizon Link:** turn on Link in the headset, leave SteamVR closed and start the game. If SteamVR is already running, the game uses it. `Runtime` in the `[VR]` section of the settings file forces `Meta` or `SteamVR`. Tested with a Quest 3; it runs much smoother than through SteamVR.
 
 ## Playing on a flat screen
 

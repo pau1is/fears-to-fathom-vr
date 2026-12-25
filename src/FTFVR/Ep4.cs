@@ -8,9 +8,30 @@ using UnityEngine;
 
 namespace FTFVR
 {
-    internal static class Ep4
+    internal static class Episode
     {
         public static FirstPersonController CurrentFpc;   // the one whose Update is running now
+
+        // the walking player
+        public static GameObject Walker { get { return GameManager.instance != null ? GameManager.instance.playerFP : null; } }
+
+        public static bool FpcCanMove(FirstPersonController p)
+        {
+            if (ZombieVR.On) return !GameManager.instance.isPaused;
+            return GameManager.instance == null || !(GameManager.instance.isPaused || GameManager.instance.onComputer);
+        }
+
+        public static void FindHolders(Action<Transform, Func<GameObject>> add)
+        {
+            foreach (ItemPickUp p in UnityEngine.Object.FindObjectsOfType<ItemPickUp>()) { ItemPickUp q = p; add(p.itemHere, () => q.inHand ? q.currentItem : null); }
+            foreach (ItemPickUpDiner p in UnityEngine.Object.FindObjectsOfType<ItemPickUpDiner>()) { ItemPickUpDiner q = p; add(p.itemHere, () => q.inHand ? q.currentItem : null); }
+        }
+
+        // flashlights hanging under this object, with the thing that shines
+        public static void FindFlashlights(Transform under, Action<Transform, GameObject> found)
+        {
+            foreach (FlashLight f in under.GetComponentsInChildren<FlashLight>(true)) found(f.transform, f.lightComp);
+        }
 
         public static void Apply(Harmony h)
         {
@@ -22,7 +43,7 @@ namespace FTFVR
             Patch(h, typeof(ItemPickUp), "Update", "PickPrefix", "PickPostfix");
             Patch(h, typeof(ItemPickUpDiner), "Update", "PickDinerPrefix", "PickDinerPostfix");
             Patch(h, typeof(PeeControl), "Update", "PeePrefix", null);
-            try { h.Patch(AccessTools.Method(typeof(Matchbox), "Update"), null, null, new HarmonyMethod(AccessTools.Method(typeof(Ep4), "MatchTranspiler"))); }
+            try { h.Patch(AccessTools.Method(typeof(Matchbox), "Update"), null, null, new HarmonyMethod(AccessTools.Method(typeof(Episode), "MatchTranspiler"))); }
             catch (Exception e) { Plugin.Log.LogError("Patch Matchbox.Update: " + e.Message); }
             Patch(h, typeof(ScratchCardAsset.ScratchCard), "Update", "SkipInVR", null);   // VRScope wipes the lens
             try { ZombieVR.Apply(h); }
@@ -32,11 +53,10 @@ namespace FTFVR
                 {
                     MethodInfo m = AccessTools.DeclaredMethod(t, name);
                     if (m == null) continue;
-                    try { h.Patch(m, null, null, new HarmonyMethod(AccessTools.Method(typeof(Ep4), "ConsoleTranspiler"))); }
+                    try { h.Patch(m, null, null, new HarmonyMethod(AccessTools.Method(typeof(Episode), "ConsoleTranspiler"))); }
                     catch (Exception e) { Plugin.Log.LogError("Patch console " + t.Name + "." + name + ": " + e.Message); }
                 }
             Patch(h, typeof(ButtonDesktop), "OnPointerClick", "IconPrefix", null);
-            Patch(h, typeof(F2FLocalizedText), "GetLocalizedText", null, "HintPostfix");
         }
 
         private static void Patch(Harmony h, Type t, string method, string prefix, string postfix)
@@ -45,8 +65,8 @@ namespace FTFVR
             {
                 MethodInfo m = AccessTools.Method(t, method);
                 if (m == null) { Plugin.Log.LogWarning("Patch: " + t.Name + "." + method + " not found"); return; }
-                h.Patch(m, prefix != null ? new HarmonyMethod(AccessTools.Method(typeof(Ep4), prefix)) : null,
-                    postfix != null ? new HarmonyMethod(AccessTools.Method(typeof(Ep4), postfix)) : null);
+                h.Patch(m, prefix != null ? new HarmonyMethod(AccessTools.Method(typeof(Episode), prefix)) : null,
+                    postfix != null ? new HarmonyMethod(AccessTools.Method(typeof(Episode), postfix)) : null);
             }
             catch (Exception e) { Plugin.Log.LogError("Patch " + t.Name + "." + method + ": " + e.Message); }
         }
@@ -270,7 +290,7 @@ namespace FTFVR
                 if (m != null && m.DeclaringType == typeof(Transform))
                 {
                     string to = m.Name == "get_forward" ? "MatchForward" : m.Name == "get_right" ? "MatchRight" : m.Name == "get_up" ? "MatchUp" : null;
-                    if (to != null) { c.opcode = System.Reflection.Emit.OpCodes.Call; c.operand = AccessTools.Method(typeof(Ep4), to); }
+                    if (to != null) { c.opcode = System.Reflection.Emit.OpCodes.Call; c.operand = AccessTools.Method(typeof(Episode), to); }
                 }
                 yield return c;
             }
@@ -303,7 +323,7 @@ namespace FTFVR
             MethodInfo set = typeof(Transform).GetProperty("parent").GetSetMethod();
             foreach (CodeInstruction c in code)
             {
-                if (c.operand as MethodInfo == set) { c.opcode = System.Reflection.Emit.OpCodes.Call; c.operand = AccessTools.Method(typeof(Ep4), "AddLine"); }
+                if (c.operand as MethodInfo == set) { c.opcode = System.Reflection.Emit.OpCodes.Call; c.operand = AccessTools.Method(typeof(Episode), "AddLine"); }
                 yield return c;
             }
         }
@@ -318,15 +338,6 @@ namespace FTFVR
             if (!VRMod.Active) return true;
             if (eventData.clickCount == 1) __instance.onDoubleClick.Invoke();
             return false;
-        }
-
-        // key names in the on-screen hints ("Right click to look") -> controller buttons
-        private static void HintPostfix(object[] __args, ref string __result)
-        {
-            if (!VRMod.Active || __args.Length < 2 || !Plugin.CfgHints.Value) return;
-            string table = __args[0] as string, key = __args[1] as string;
-            if (table != "ep4_controls" || key == null) return;
-            __result = Hints.Get(key, __result);
         }
 
         // Transform.rotation = ... in the watchtower / photo scripts: the game turns the view by turning the camera's parent

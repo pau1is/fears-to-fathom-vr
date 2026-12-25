@@ -105,10 +105,8 @@ namespace FTFVR
         // is this a moment where the game expects the mouse to be used on the screen?
         private static bool Context()
         {
-#if EP4
-            bool? c = Ep4.MenuContext();
+            bool? c = Episode.MenuContext();
             if (c.HasValue) return c.Value;
-#endif
             return VRUI.GameCursorFree;
         }
 
@@ -366,11 +364,13 @@ namespace FTFVR
                 r += (v ? "  + " : "  - ") + Plugin.Path(g.transform) + " at " + ScreenOf(g) + (v || hits.Count == 0 || hits[0].gameObject == null ? "" : " under " + Plugin.Path(hits[0].gameObject.transform));
                 Graphic gr = g.GetComponent<Graphic>();
                 RectTransform rt = g.transform as RectTransform;
+#if XRSDK
                 if (!v && gr != null && rt != null)
                     r += " raycast " + gr.raycastTarget + " depth " + gr.depth + " cull " + gr.canvasRenderer.cull + " rect " + rt.rect + " scale " + rt.lossyScale.ToString("F4") + " padding " + gr.raycastPadding
                         + " inside " + RectTransformUtility.RectangleContainsScreenPoint(rt, ScreenOf(g), VRUI.PointerCam) + " alpha " + gr.canvasRenderer.GetInheritedAlpha()
                         + " direct " + gr.Raycast(ScreenOf(g), VRUI.PointerCam) + " registered " + GraphicRegistry.GetRaycastableGraphicsForCanvas(gr.canvas).Contains(gr) + " canvas " + gr.canvas.name
                         + " z " + VRUI.PointerCam.WorldToScreenPoint(rt.position) + " far " + VRUI.PointerCam.farClipPlane + " " + Filters(g);
+#endif
                 r += "\n";
             }
             return r;

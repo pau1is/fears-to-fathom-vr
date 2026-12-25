@@ -7,7 +7,33 @@ using UnityEngine;
 
 namespace FTFVR
 {
-#if !EP4
+    // game offsets differ per item and pivots can be anywhere: an item is held by the middle of its mesh, a hanging one by the middle of its top
+    internal static class ItemMesh
+    {
+        public static Vector3 Centre(Transform item, Transform space, bool top, out Vector3 size)
+        {
+            Vector3 min = Vector3.one * float.MaxValue, max = Vector3.one * float.MinValue;
+            bool any = false;
+            foreach (MeshFilter mf in top && item.GetComponent<MeshFilter>() != null ? item.GetComponents<MeshFilter>() : item.GetComponentsInChildren<MeshFilter>())
+            {
+                Mesh m = mf.sharedMesh;
+                if (m == null) continue;
+                Bounds b = m.bounds;
+                for (int i = 0; i < 8; i++)
+                {
+                    Vector3 c = b.center + Vector3.Scale(b.extents, new Vector3((i & 1) * 2 - 1, (i & 2) - 1, (i & 4) / 2 - 1));
+                    c = space.InverseTransformPoint(mf.transform.TransformPoint(c));
+                    min = Vector3.Min(min, c);
+                    max = Vector3.Max(max, c);
+                    any = true;
+                }
+            }
+            size = any ? Vector3.Scale(max - min, space.lossyScale) : Vector3.zero;
+            return !any ? space.InverseTransformPoint(item.position) : top ? new Vector3((min.x + max.x) * 0.5f, max.y, (min.z + max.z) * 0.5f) : (min + max) * 0.5f;
+        }
+    }
+
+#if EP1 || EP2
     internal static class HeldItems
     {
         private static readonly List<Transform> parents = new List<Transform>();
@@ -79,13 +105,38 @@ namespace FTFVR
                 // only the walking player's camera carries it; the sofa etc. have their own parents
                 Camera cam = VRRig.Cam;
                 if (cam == null || !t.IsChildOf(cam.transform)) continue;
-                t.position = hand.TransformPoint(off);
-                t.rotation = hand.rotation * rot;
+                Transform item = t.childCount > 0 ? t.GetChild(0) : null;
+                if (item == null) { t.position = hand.TransformPoint(off); t.rotation = hand.rotation * rot; continue; }
+                if (item != current || t != holder)
+                {
+                    current = item;
+                    holder = t;
+                    Vector3 size;
+                    centre = ItemMesh.Centre(item, t, false, out size);
+                    hangs = Mathf.Max(size.x, Mathf.Max(size.y, size.z)) > 0.5f;
+                    if (hangs) centre = ItemMesh.Centre(item, t, true, out size);
+                    Plugin.Log.LogInfo("Held items: " + item.name + ", size " + size.ToString("F2") + (hangs ? ", hanging" : ""));
+                }
+                if (hangs)
+                {
+                    // suitcases: carried upright below the hand, else they fill the view
+                    Vector3 ahead = Vector3.ProjectOnPlane(hand.forward, Vector3.up);
+                    if (ahead.sqrMagnitude > 0.01f) t.rotation = Quaternion.LookRotation(ahead);     // pointing straight up or down: keep the last direction
+                    t.position += hand.position - t.TransformPoint(centre);
+                }
+                else
+                {
+                    t.rotation = hand.rotation * rot;
+                    t.position += hand.TransformPoint(off) - t.TransformPoint(centre);
+                }
             }
         }
+        private static Transform current, holder;
+        private static Vector3 centre;
+        private static bool hangs;
     }
 #else
-    // Episode 4: the picked-up item hangs under "itemHere" (a child of the player camera) with its own offset, and the flashlight
+    // Episodes 3 and 4: the picked-up item hangs under "itemHere" (a child of the player camera) with its own offset, and the flashlight
     // is there too. The item goes to one controller, the flashlight to the other, both turned as on the flat screen when the
     // controller points forward, so the flashlight shines where you point it.
     internal static class HeldItems
@@ -99,6 +150,7 @@ namespace FTFVR
             public Vector3 Centre;            // middle of the item in Parent's space
             public Transform LightAnchor;     // holds the flashlight
             public Transform Beam;            // its light
+            public bool Hangs;                // a basket: carried upright below the other hand
         }
 
         // The pointing ray starts inside the held item: it would hit the item itself ("my hands are full", matches don't light).
@@ -146,18 +198,20 @@ namespace FTFVR
             if (Time.unscaledTime < nextFind) return;
             nextFind = Time.unscaledTime + 1f;
             slots.RemoveAll(s => s.Parent == null);
-            foreach (ItemPickUp p in UnityEngine.Object.FindObjectsOfType<ItemPickUp>()) { ItemPickUp q = p; Add(p.itemHere, () => q.inHand ? q.currentItem : null); }
-            foreach (ItemPickUpDiner p in UnityEngine.Object.FindObjectsOfType<ItemPickUpDiner>()) { ItemPickUpDiner q = p; Add(p.itemHere, () => q.inHand ? q.currentItem : null); }
+            Episode.FindHolders((t, item) => Add(t, item, false));
+#if EP3
+            Episode.FindBaskets((t, item) => Add(t, item, true));
+#endif
         }
 
-        private static void Add(Transform t, Func<GameObject> item)
+        private static void Add(Transform t, Func<GameObject> item, bool hangs)
         {
             if (t == null) return;
             foreach (Slot s in slots) if (s.Parent == t) return;
             Camera cam = t.GetComponentInParent<Camera>();
             if (cam == null) return;
-            slots.Add(new Slot { Parent = t, Rel = Quaternion.Inverse(cam.transform.rotation) * t.rotation, Item = item });
-            Plugin.Log.LogInfo("Held items: " + Plugin.Path(t) + " follows the " + Plugin.CfgItemHand.Value + " controller");
+            slots.Add(new Slot { Parent = t, Rel = Quaternion.Inverse(cam.transform.rotation) * t.rotation, Item = item, Hangs = hangs });
+            Plugin.Log.LogInfo("Held items: " + Plugin.Path(t) + " follows the " + (ItemLeft != hangs ? "Left" : "Right") + " controller" + (hangs ? ", hanging" : ""));
         }
 
         private static bool ItemLeft { get { return string.Equals(Plugin.CfgItemHand.Value, "Left", StringComparison.OrdinalIgnoreCase); } }
@@ -178,7 +232,7 @@ namespace FTFVR
             foreach (Slot s in slots)
             {
                 if (s.Parent == null || !s.Parent.gameObject.activeInHierarchy) continue;
-                if (left == ItemLeft && s.Current != null) return true;
+                if (left == (ItemLeft != s.Hangs) && s.Current != null) return true;
                 if (left != ItemLeft && s.LightAnchor != null && s.LightAnchor.childCount > 0) return true;
             }
             return false;
@@ -192,21 +246,8 @@ namespace FTFVR
             foreach (Slot s in slots)
             {
                 if (s.Parent == null || !s.Parent.gameObject.activeInHierarchy) continue;
-                foreach (FlashLight f in s.Parent.GetComponentsInChildren<FlashLight>(true))
-                {
-                    if (s.LightAnchor == null)
-                    {
-                        s.LightAnchor = new GameObject("FTFVR_FlashlightHand").transform;
-                        s.LightAnchor.SetParent(s.Parent.parent, false);
-                        s.LightAnchor.localScale = s.Parent.localScale;
-                    }
-                    if (f.transform.IsChildOf(s.LightAnchor)) continue;
-                    f.transform.SetParent(s.LightAnchor, false);
-                    Light beam = f.lightComp != null ? f.lightComp.GetComponentInChildren<Light>(true) : null;
-                    s.Beam = beam != null ? beam.transform : f.lightComp != null ? f.lightComp.transform : null;
-                    Plugin.Log.LogInfo("Held items: flashlight " + f.name + " in the other hand");
-                    Mute(f.transform, s.Parent.parent);
-                }
+                Slot slot = s;
+                if (!s.Hangs) Episode.FindFlashlights(s.Parent, (light, shines) => TakeLight(slot, light, shines));
                 GameObject item = s.Item();
                 if (item != null && !item.transform.IsChildOf(s.Parent)) item = null;
                 if (item != s.Current)
@@ -214,7 +255,8 @@ namespace FTFVR
                     s.Current = item;
                     if (item != null)
                     {
-                        s.Centre = CentreOf(item.transform, s.Parent);
+                        Vector3 size;
+                        s.Centre = ItemMesh.Centre(item.transform, s.Parent, s.Hangs, out size);
                         Plugin.Log.LogInfo("Held items: " + item.name + " at " + item.transform.localPosition.ToString("F2") + ", middle " + s.Centre.ToString("F2"));
                         Mute(item.transform, s.Parent.parent);
                     }
@@ -223,26 +265,19 @@ namespace FTFVR
             Place();
         }
 
-        // game offsets differ per item and pivots can be anywhere: hold it by the middle of its mesh
-        private static Vector3 CentreOf(Transform item, Transform space)
+        private static void TakeLight(Slot s, Transform light, GameObject shines)
         {
-            Vector3 min = Vector3.one * float.MaxValue, max = Vector3.one * float.MinValue;
-            bool any = false;
-            foreach (MeshFilter mf in item.GetComponentsInChildren<MeshFilter>())
+            if (s.LightAnchor == null)
             {
-                Mesh m = mf.sharedMesh;
-                if (m == null) continue;
-                Bounds b = m.bounds;
-                for (int i = 0; i < 8; i++)
-                {
-                    Vector3 c = b.center + Vector3.Scale(b.extents, new Vector3((i & 1) * 2 - 1, (i & 2) - 1, (i & 4) / 2 - 1));
-                    c = space.InverseTransformPoint(mf.transform.TransformPoint(c));
-                    min = Vector3.Min(min, c);
-                    max = Vector3.Max(max, c);
-                    any = true;
-                }
+                s.LightAnchor = new GameObject("FTFVR_FlashlightHand").transform;
+                s.LightAnchor.SetParent(s.Parent.parent, false);
+                s.LightAnchor.localScale = s.Parent.localScale;
             }
-            return any ? (min + max) * 0.5f : space.InverseTransformPoint(item.position);
+            light.SetParent(s.LightAnchor, false);
+            Light beam = shines != null ? shines.GetComponentInChildren<Light>(true) : null;
+            s.Beam = beam != null ? beam.transform : shines != null ? shines.transform : null;
+            Plugin.Log.LogInfo("Held items: flashlight " + light.name + " in the other hand");
+            Mute(light, s.Parent.parent);
         }
 
         private static void OnBeforeRender()
@@ -259,6 +294,15 @@ namespace FTFVR
             {
                 if (s.Parent == null || !s.Parent.gameObject.activeInHierarchy) continue;
                 Transform hand = HandOf(ItemLeft), other = HandOf(!ItemLeft);
+                if (s.Hangs)
+                {
+                    if (other == null || s.Current == null) continue;
+                    Vector3 ahead = Vector3.ProjectOnPlane(other.forward, Vector3.up);
+                    if (ahead.sqrMagnitude < 0.01f) continue;     // pointing straight up or down: keep the last direction
+                    s.Parent.rotation = Quaternion.LookRotation(ahead) * Quaternion.Euler(0f, s.Rel.eulerAngles.y, 0f);
+                    s.Parent.position += other.position - s.Parent.TransformPoint(s.Centre);
+                    continue;
+                }
                 if (hand != null && s.Current != null)
                 {
                     s.Parent.rotation = hand.rotation * rot * s.Rel;

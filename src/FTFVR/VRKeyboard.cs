@@ -1,7 +1,7 @@
-// An on-screen keyboard under the HUD for the text fields of the in-game computer (reports, password, terminal).
+﻿// An on-screen keyboard under the HUD for the text fields of the in-game computer (reports, password, terminal).
 // It opens when a text field is clicked; keys are ordinary UI buttons: ray + trigger, or left stick + A.
 using UnityEngine;
-#if EP4
+#if EP3 || EP4
 using TMPro;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
@@ -9,13 +9,17 @@ using UnityEngine.UI;
 
 namespace FTFVR
 {
-#if !EP4
+#if !(EP3 || EP4)
     internal static class VRKeyboard { public static bool IsKey(GameObject g) { return false; } }
 #else
     internal static class VRKeyboard
     {
         private const float KeySize = 60f, Gap = 6f;
         private static readonly string[] rows = { "1234567890", "qwertyuiop", "asdfghjkl-", "zxcvbnm.,/" };
+#if EP3
+        private static readonly string[] rowsRu = { "1234567890-/", "йцукенгшщзхъ", "фывапролджэё", "ячсмитьбю.,!" };    // the Russian translation has words to search for
+        private static GameObject latin, russian;
+#endif
         private static Canvas canvas;
         private static TMP_InputField field;
         private static Text preview;
@@ -54,6 +58,9 @@ namespace FTFVR
         public static void Press(string k)
         {
             if (k == "close") { field = null; if (EventSystem.current != null) EventSystem.current.SetSelectedGameObject(null); return; }
+#if EP3
+            if (k == "lang") { russian.SetActive(latin.activeSelf); latin.SetActive(!latin.activeSelf); return; }
+#endif
             if (field == null) return;
             if (k == "enter")
             {
@@ -96,14 +103,34 @@ namespace FTFVR
             ((RectTransform)go.transform).sizeDelta = new Vector2(w, h);
             Panel(go.transform, "Back", new Vector2(w * 0.5f, -h * 0.5f), new Vector2(w, h), new Color(0.05f, 0.05f, 0.06f, 0.92f));
             preview = Label(Panel(go.transform, "Preview", new Vector2(w * 0.5f, -Gap - KeySize * 0.5f), new Vector2(w - 2f * Gap, KeySize), new Color(0f, 0f, 0f, 0.8f)).transform, "");
-            for (int r = 0; r < rows.Length; r++)
-                for (int i = 0; i < rows[r].Length; i++)
-                    Key(go.transform, rows[r][i].ToString(), rows[r][i].ToString(), i, r + 1, 1);
-            Key(go.transform, "close", "X", 0, 5, 1);
+#if EP3
+            latin = Letters(go.transform, rows);
+            russian = Letters(go.transform, rowsRu);
+            russian.SetActive(false);
+            Key(go.transform, "space", "space", 1, 5, 3);
+            Key(go.transform, "lang", "РУС/ENG", 4, 5, 2);
+#else
+            Letters(go.transform, rows);
             Key(go.transform, "space", "space", 1, 5, 5);
+#endif
+            Key(go.transform, "close", "X", 0, 5, 1);
             Key(go.transform, "back", "<-", 6, 5, 2);
             Key(go.transform, "enter", "Enter", 8, 5, 2);
             SetLayer(go.transform);
+        }
+
+        private static GameObject Letters(Transform parent, string[] lines)
+        {
+            GameObject g = new GameObject("Letters", typeof(RectTransform));
+            g.transform.SetParent(parent, false);
+            RectTransform rt = (RectTransform)g.transform;
+            rt.anchorMin = Vector2.zero;
+            rt.anchorMax = Vector2.one;
+            rt.sizeDelta = Vector2.zero;
+            for (int r = 0; r < lines.Length; r++)
+                for (int i = 0; i < lines[r].Length; i++)
+                    Key(g.transform, lines[r][i].ToString(), lines[r][i].ToString(), i, r + 1, 1, 10f / lines[r].Length);
+            return g;
         }
 
         private static void SetLayer(Transform t)
@@ -112,10 +139,10 @@ namespace FTFVR
             foreach (Transform c in t) SetLayer(c);
         }
 
-        private static void Key(Transform parent, string id, string label, int col, int row, int span)
+        private static void Key(Transform parent, string id, string label, int col, int row, int span, float narrow = 1f)
         {
-            float step = KeySize + Gap, w = span * step - Gap;
-            Image im = Panel(parent, "Key " + id, new Vector2(Gap + col * step + w * 0.5f, -Gap - row * step - KeySize * 0.5f), new Vector2(w, KeySize), new Color(0.25f, 0.27f, 0.3f, 1f));
+            float step = KeySize + Gap, wide = step * narrow, w = span * wide - Gap;
+            Image im = Panel(parent, "Key " + id, new Vector2(Gap + col * wide + w * 0.5f, -Gap - row * step - KeySize * 0.5f), new Vector2(w, KeySize), new Color(0.25f, 0.27f, 0.3f, 1f));
             im.gameObject.AddComponent<VRKey>().Id = id;
             Label(im.transform, label);
         }

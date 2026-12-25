@@ -172,7 +172,7 @@ namespace FTFVR
         {
             if (!VR) return real;
 #if EP4
-            if (Ep4.FlatPlayer)
+            if (Episode.FlatPlayer)
             {
                 Vector2 l = VRControllers.Left.Stick, r = VRControllers.Right.Stick;
                 switch (n)
@@ -273,8 +273,8 @@ namespace FTFVR
             setRotation = typeof(Transform).GetProperty("rotation").GetSetMethod();
 #endif
 
-            Assembly game = GameCode.Assembly;
-            List<MethodBase> targets = FindCallers(game);
+            List<MethodBase> targets = new List<MethodBase>();
+            foreach (Assembly game in GameCode.Assemblies) targets.AddRange(FindCallers(game));
             int ok = 0;
             HarmonyMethod tr = new HarmonyMethod(typeof(InputShim).GetMethod("Transpiler", BindingFlags.NonPublic | BindingFlags.Static));
             foreach (MethodBase m in targets)
@@ -291,6 +291,10 @@ namespace FTFVR
 #if EP4
             // Shift + letter / number test keys
             "TestingWatchTower.Update", "TestingUniversal.Update", "TestingStartTrail.Update", "TestingFirstScene.Update", "TestingCampfire.Update",
+#endif
+#if !EP4
+            // Shift + C = jump to the credits, Ctrl + Shift + F = unlock all chapters
+            "mainMenuManager.Update",
 #endif
             "GameMenuController.Update", "GasStationBadGuy.Update", "startVanAtGasStation.Update",
         };
@@ -309,6 +313,9 @@ namespace FTFVR
                     bool calls = false;
                     foreach (Mono.Cecil.Cil.Instruction i in md.Body.Instructions)
                     {
+#if EP1
+                        if (Hints.Is(i.Operand as string)) { calls = true; break; }
+#endif
                         Mono.Cecil.MethodReference r = i.Operand as Mono.Cecil.MethodReference;
                         if (r == null) continue;
                         string dt = r.DeclaringType.FullName;
@@ -355,11 +362,14 @@ namespace FTFVR
             {
                 MethodInfo mi = ci.operand as MethodInfo;
                 MethodInfo shim;
+#if EP1
+                if (ci.opcode == OpCodes.Ldstr) ci.operand = Hints.Get((string)ci.operand);
+#endif
 #if EP4
                 if (turns && mi != null && mi == setRotation)
                 {
                     ci.opcode = OpCodes.Call;
-                    ci.operand = typeof(Ep4).GetMethod("SetRotation");
+                    ci.operand = typeof(Episode).GetMethod("SetRotation");
                 }
 #endif
                 if (mi != null && (ci.opcode == OpCodes.Call || ci.opcode == OpCodes.Callvirt) && map.TryGetValue(mi, out shim))

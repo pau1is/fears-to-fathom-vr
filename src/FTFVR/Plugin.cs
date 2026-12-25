@@ -1,4 +1,4 @@
-// Fears to Fathom VR - BepInEx 5 plugin. Episode 1: Unity 2018.4 built-in VR + OpenVR; Episodes 2 and 4: Unity 2020.3 / 2021.3 + OpenVR XR plugin (XRBoot).
+// Fears to Fathom VR - BepInEx 5 plugin. Episode 1: Unity 2018.4 built-in VR + OpenVR; the others: Unity 2020.3 / 2021.3 + OpenVR XR plugin (XRBoot).
 using System;
 using BepInEx;
 using BepInEx.Configuration;
@@ -10,7 +10,7 @@ using UnityEngine.XR;
 
 namespace FTFVR
 {
-    [BepInPlugin("ftf.vr", "Fears to Fathom VR", "0.3.0")]
+    [BepInPlugin("ftf.vr", "Fears to Fathom VR", "0.4.0")]
     public class Plugin : BaseUnityPlugin
     {
         internal static Plugin Instance;
@@ -32,6 +32,9 @@ namespace FTFVR
         internal static ConfigEntry<bool> CfgLogControllers;
         internal static ConfigEntry<bool> CfgLogRig;
         internal static ConfigEntry<bool> CfgNoHeadBob;
+#if EP1 || EP2
+        internal static ConfigEntry<bool> CfgSteadyView;
+#endif
         internal static ConfigEntry<bool> CfgRoomScale;
         internal static ConfigEntry<string> CfgMoveDirection;
         internal static ConfigEntry<bool> CfgLogMove;
@@ -44,7 +47,6 @@ namespace FTFVR
 #if EP4
         internal static ConfigEntry<string> CfgPerformance;
         internal static ConfigEntry<bool> CfgAutoResolution;
-        internal static ConfigEntry<string> CfgRuntime;
         internal static ConfigEntry<bool> CfgZombieVR;
         internal static ConfigEntry<string> CfgZombieGrip;
 #endif
@@ -68,13 +70,14 @@ namespace FTFVR
         internal static ConfigEntry<float> CfgHudHeight;
 
         internal static ConfigEntry<bool> CfgStickMenus;
+        internal static ConfigEntry<bool> CfgHints;
+        internal static ConfigEntry<string> CfgRuntime;
 #if EP4
         internal static ConfigEntry<float> CfgZoomSpeed;
         internal static ConfigEntry<float> CfgScopeSize;
         internal static ConfigEntry<float> CfgScopeSteady;
         internal static ConfigEntry<int> CfgScopeResolution;
         internal static ConfigEntry<float> CfgWipeSize;
-        internal static ConfigEntry<bool> CfgHints;
 #endif
 
         private float nextCtrlLog;
@@ -90,11 +93,14 @@ namespace FTFVR
 #if EP4
                 // Ep4: C = crouch, Space = get up / jump, G = throw the held item, F = flashlight, right mouse button = binoculars / second use
                 "Mouse0=RightTrigger, Mouse1=RightGrip, Space=A, G=B, F=LeftTrigger, Escape=Y, C=RightStickClick, LeftControl=RightStickClick, LeftShift=LeftStickClick",
+#elif EP3
+                // Ep3: C / LeftControl = crouch, Space = get up / jump, G = throw, F = flashlight, right mouse button = second use / night vision, W A S D = cameras
+                "Mouse0=RightTrigger, Mouse1=RightGrip, Space=A, G=B, F=LeftTrigger, Escape=Y, C=RightStickClick, LeftControl=RightStickClick, LeftShift=LeftStickClick, W=LeftStickUp, S=LeftStickDown, A=LeftStickLeft, D=LeftStickRight",
 #elif XRSDK
                 // Ep2: Space = get out of the car / get up / jump, G = throw the held item, W = restart the engine
                 "Mouse0=RightTrigger, Mouse1=RightGrip, Space=A, G=B, Escape=Y, C=RightStickClick, LeftControl=RightStickClick, LeftShift=LeftStickClick, W=LeftStickUp",
 #else
-                "Mouse0=RightTrigger, Mouse1=RightGrip, G=A, E=A, Space=B, Escape=Y, LeftControl=RightStickClick, LeftShift=LeftStickClick",
+                "Mouse0=RightTrigger, Mouse1=RightGrip, Space=A, E=A, G=B, Escape=Y, C=RightStickClick, LeftControl=RightStickClick, LeftShift=LeftStickClick",
 #endif
                 "Keyboard / mouse key = VR button(s) that press it. Keys: Unity KeyCode names (Mouse0 = left mouse button). " +
                 "VR buttons: " + string.Join(" ", Enum.GetNames(typeof(VRButton))) + ". Several buttons: A|B.");
@@ -111,9 +117,9 @@ namespace FTFVR
             CfgMoveDirection = Config.Bind("Move", "Direction", "Head", "Left stick forward = where you look (Head), where the left controller points (LeftHand) or where the body faces (Body).");
             CfgLogMove = Config.Bind("Debug", "LogMove", false, "Log movement direction once a second while the stick is pushed.");
             CfgRenderScale = Config.Bind("Graphics", "RenderScale", 1.0f, "Eye texture resolution multiplier (1 = SteamVR's recommended size). Higher = sharper, slower.");
+            CfgRuntime = Config.Bind("VR", "Runtime", "Auto", "Auto = Meta Horizon Link directly, SteamVR only if it is already running or Link isn't there; Meta = only Meta Horizon Link; SteamVR = only SteamVR. Takes effect at the next start.");
 #if EP4
             CfgPerformance = Config.Bind("Graphics", "Performance", "Balanced", "Original = the game's own settings; Balanced = cheaper landscape and distant shadows, hardly visible; Fast = shorter shadows, simpler trees.");
-            CfgRuntime = Config.Bind("VR", "Runtime", "Auto", "Auto = Meta Horizon Link directly, SteamVR only if it is already running or Link isn't there; Meta = only Meta Horizon Link; SteamVR = only SteamVR. Takes effect at the next start.");
             CfgZombieVR = Config.Bind("ZombieGame", "InsideVR", true, "The shooter on the tower's computer is played from the inside: 6DOF view, shotgun in the right hand, Y = back to the computer. Off: it stays in its window (left stick walks, right stick looks).");
             CfgZombieGrip = Config.Bind("ZombieGame", "Grip", "0.45,-0.3,0", "Where the hand holds the shotgun: -1..1 along its length (1 = stock), height and width. Takes effect at the next round.");
             CfgAutoResolution = Config.Bind("Graphics", "AutoResolution", false, "Lower the resolution (down to 80% of RenderScale) and use at most 2x MSAA while the graphics card can't keep up, e.g. in tall grass; raise both (up to 112%) where there is time.");
@@ -121,19 +127,9 @@ namespace FTFVR
             CfgMsaa = Config.Bind("Graphics", "MSAA",
 4,  "Anti-aliasing samples for the headset image (0, 2, 4, 8). Smoother edges, slower.");
             CfgTextResolution = Config.Bind("UI", "TextResolution", 2000f, "Pixels across the HUD width that menu / dialogue / phone text is drawn with. Higher = sharper text.");
-            CfgVhs = Config.Bind("Graphics", "VHS",
-#if EP4
-                "Light",
-#else
-                "Full",
-#endif
+            CfgVhs = Config.Bind("Graphics", "VHS", "Light",
                 "The game's VHS screen effect: Full (as on the monitor), Light (colour only, sharper in VR), Off.");
-            CfgGrain = Config.Bind("Graphics", "Grain",
-#if EP4
-                0.2f,
-#else
-                0f,
-#endif
+            CfgGrain = Config.Bind("Graphics", "Grain", 0.2f,
                 "Film grain over the picture, 0 = none ... 1 = strong. Doesn't blur, unlike VHS.");
             CfgGrainSize = Config.Bind("Graphics", "GrainSize", 1f, "Size of the grains, 0.3 - 3.");
             CfgNoBlurEffects = Config.Bind("Graphics", "NoBlurEffects", true, "Turn off temporal AA, depth of field, motion blur, lens distortion, chromatic aberration and grain in VR.");
@@ -150,6 +146,9 @@ namespace FTFVR
             CfgShowHands = Config.Bind("Hands", "ShowHands", true, "Show simple controller models.");
             CfgLaser = Config.Bind("Hands", "Laser", true, "Show a pointing ray from the right controller.");
             CfgNoHeadBob = Config.Bind("Comfort", "DisableHeadBob", true, "Turn off the game's head bobbing / camera shake while in VR.");
+#if EP1 || EP2
+            CfgSteadyView = Config.Bind("Comfort", "SteadyView", true, "Even out the player's movement: no shaking next to furniture and on stairs.");
+#endif
             CfgRoomScale = Config.Bind("Move", "RoomScale", true, "Walking in your room moves the character (walls stop it).");
             CfgRoomScaleDeadzone = Config.Bind("Move", "RoomScaleDeadzone", 0f, "How far (m) the head may move away from the body before the body follows.");
             CfgAimWithHand = Config.Bind("Hands", "AimWithHand", true, "Doors / items / switches are chosen by what the right controller points at (instead of the view centre).");
@@ -160,14 +159,14 @@ namespace FTFVR
             CfgLogRig = Config.Bind("Debug", "LogRig", false, "Log camera / head / hand / HUD positions every 2 s.");
             CfgScrollSpeed = Config.Bind("UI", "ScrollSpeed", 150f, "Right stick up / down scrolls lists you point at (phone messages). Higher = faster.");
             CfgItemsInHand = Config.Bind("Items", "InHand", true, "Food / water bottle you pick up is held in a controller instead of floating in front of your face.");
-#if EP4
+#if EP3 || EP4
             CfgItemHand = Config.Bind("Items", "Hand", "Right", "Controller that holds picked-up items: Left or Right. The flashlight is in the other one.");
 #else
             CfgItemHand = Config.Bind("Items", "Hand", "Left", "Controller that holds picked-up items: Left or Right.");
 #endif
             CfgItemOffset = Config.Bind("Items", "Offset", "0,-0.02,0.06", "Position (x,y,z metres, controller space: x right, y up, z forward) of a held item.");
             CfgItemRotation = Config.Bind("Items", "Rotation",
-#if EP4
+#if EP3 || EP4
                 "0,0,0",
 #else
                 "40,0,0",
@@ -181,13 +180,13 @@ namespace FTFVR
             CfgLogControllers = Config.Bind("Debug", "LogControllers", false, "Log controller state every second.");
 
             CfgStickMenus = Config.Bind("UI", "StickMenus", true, "Menus and dialogue answers can be picked with the left stick and pressed with A (pointing with the ray works too).");
+            CfgHints = Config.Bind("UI", "ControllerHints", true, "Show controller buttons instead of keys in the game's control hints.");
 #if EP4
             CfgZoomSpeed = Config.Bind("Binoculars", "ZoomSpeed", 25f, "Right stick up / down zooms the binoculars and the photo camera: degrees of view per second.");
             CfgScopeSize = Config.Bind("Binoculars", "LensSize", 55f, "How big the round picture is (degrees of your view).");
             CfgScopeSteady = Config.Bind("Binoculars", "Steady", 0.6f, "Calms the trembling of the zoomed picture: 0 = off, 1 = strongest (the picture lags a little behind the head).");
             CfgScopeResolution = Config.Bind("Binoculars", "Resolution", 1536, "Pixels across the zoomed picture. Higher = sharper, slower.");
             CfgWipeSize = Config.Bind("Binoculars", "WipeSize", 1f, "Size of the cloth when wiping the dirty lenses (hold the trigger and move the hand).");
-            CfgHints = Config.Bind("UI", "ControllerHints", true, "Show controller buttons instead of keys in the game's control hints.");
 #endif
 
             Config.ConfigReloaded += (s, e) => InputShim.ReloadBindings();
@@ -200,6 +199,10 @@ namespace FTFVR
             try { InputShim.PatchGame(Harmony); }
             catch (Exception e) { Log.LogError("Input patching failed: " + e); }
             Patches.Apply(Harmony);
+#if !EP1
+            try { Hints.Apply(Harmony); }
+            catch (Exception e) { Log.LogError("Hints: " + e.Message); }
+#endif
 
             VRRig.Init();
             HeldItems.Init();
@@ -209,6 +212,7 @@ namespace FTFVR
             XRBoot.Start();
 #else
             if (FlatRequested()) StartCoroutine(StopBuiltInVR());
+            else if (!Track.Sim) StartCoroutine(XRBoot.Start());
 #endif
             Log.LogInfo("Loaded. XR enabled=" + XRSettings.enabled + " device='" + XRSettings.loadedDeviceName + "' present=" + VRMod.Present()
                 + " model='" + VRMod.Model() + "'");
@@ -241,10 +245,15 @@ namespace FTFVR
         private void OnSceneLoaded(Scene s, LoadSceneMode mode)
         {
             Log.LogInfo("Scene loaded: " + s.name + " (" + mode + ")");
-#if EP4
             if (VRMod.ActiveNow()) VRRig.CaptureBases(s);
+#if EP4
             if (mode == LoadSceneMode.Additive) return;     // the zombie game opening on the computer
+#endif
+#if !EP1
             if (VRMod.ActiveNow()) Cinema.OnSceneLoaded();
+#endif
+#if !EP4
+            if (VRMod.ActiveNow()) VRUI.FindFades();
 #endif
             if (VRMod.Active) VRRig.Recenter("scene " + s.name);
         }
@@ -276,11 +285,14 @@ namespace FTFVR
             ZombieVR.Tick();
 #endif
             VRRig.Update();
+#if EP1 || EP2
+            Locomotion.SteadyView();
+#endif
             ScreenEffects.Update();
             VRRig.ApplyHead();
+            Episode.Update();
 #if EP4
             VRScope.Update();
-            Ep4.Update();
             Perf.Update();
 #endif
             VRUI.Update();
@@ -299,11 +311,18 @@ namespace FTFVR
             }
         }
 
+#if EP1 || EP2
+        private void FixedUpdate() { if (VRMod.Active) Locomotion.FixedUpdate(); }
+#endif
+
         private void LateUpdate()
         {
             if (!VRMod.Active) return;
             VRMod.Work.Start();
             Locomotion.LateUpdate();
+#if EP1 || EP2
+            Locomotion.SteadyView();
+#endif
             VRRig.ApplyHead();
             HeldItems.LateUpdate();
 #if EP4
@@ -386,7 +405,7 @@ namespace FTFVR
             }
             else
 #endif
-            measured = !Track.Sim && OpenVR.FrameTiming(out gpu, out cpu);
+            measured = !Track.Sim && !XRBoot.Meta && OpenVR.FrameTiming(out gpu, out cpu);
             if (measured)
             {
                 timed++; gpuSum += gpu; cpuSum += cpu;
@@ -406,10 +425,7 @@ namespace FTFVR
         {
             if (frames == 0) return "";
             string s = ", fps " + (frames * 1000f / time).ToString("F0") + ", late frames " + (100 * late / frames) + "%, longest " + longest.ToString("F0") + " ms, mod " + (workSum / frames).ToString("F2") + " (max " + workMax.ToString("F1") + ") ms";
-            bool meta = false;
-#if XRSDK
-            meta = XRBoot.Meta;
-#endif
+            bool meta = XRBoot.Meta;
             if (timed > 0) s += (meta ? ", Meta: GPU " : ", SteamVR: GPU ") + (gpuSum / timed).ToString("F1") + " CPU " + (cpuSum / timed).ToString("F1") + " ms";
             frames = late = timed = 0; time = longest = gpuSum = cpuSum = workMax = 0f; workSum = 0;
             return s;

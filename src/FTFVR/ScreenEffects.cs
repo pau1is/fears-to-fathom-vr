@@ -18,6 +18,10 @@ namespace FTFVR
         private static bool lastNoBlur;
         private static Camera lastCam;
 
+#if !EP4
+        // edges of the view out of focus, the whole view swaying (half asleep), coloured outlines: differs per eye and makes sick in a headset
+        private static readonly string[] Unpleasant = { "CameraFilterPack_Blur_BlurHole", "CameraFilterPack_Distortion_Dream", "CameraFilterPack_Color_Chromatic_Plus" };
+#endif
         // postVHSPro fields switched off in "Light" mode
         private static readonly string[] vhsOff = {
             "g_showCRT", "g_showNoise", "g_showJitter", "g_showFeedback", "g_showExtra",
@@ -51,6 +55,14 @@ namespace FTFVR
             foreach (postVHSPro v in UnityEngine.Object.FindObjectsOfType<postVHSPro>()) Vhs(v, mode);
 #endif
             if (!noBlur) return;
+#if !EP4
+            foreach (MonoBehaviour b in top.GetComponentsInChildren<MonoBehaviour>(true))
+                if (b != null && b.enabled && Array.IndexOf(Unpleasant, b.GetType().Name) >= 0)
+                {
+                    b.enabled = false;
+                    Plugin.Log.LogInfo("Effects: " + Plugin.Path(b.transform) + " " + b.GetType().Name + " off");
+                }
+#endif
             foreach (PostProcessLayer l in top.GetComponentsInChildren<PostProcessLayer>(true))
             {
                 if (l.antialiasingMode == PostProcessLayer.Antialiasing.TemporalAntialiasing)

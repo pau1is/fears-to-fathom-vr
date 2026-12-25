@@ -38,9 +38,7 @@ namespace FTFVR
                 Grip = Track.SimButtons.Contains(Left ? VRButton.LeftGrip : VRButton.RightGrip) ? 1f : 0f;
                 return;
             }
-#if XRSDK
             if (XRBoot.Meta) { PollMeta(); return; }
-#endif
             uint idx = OpenVR.IndexForRole(Left ? OpenVR.RoleLeft : OpenVR.RoleRight);
             if (idx != Index)
             {
@@ -80,6 +78,25 @@ namespace FTFVR
             if (d.TryGetFeatureValue(CommonUsages.secondaryButton, out on) && on) State.ulButtonPressed |= 1UL << OpenVR.BtnAppMenu;
             if (d.TryGetFeatureValue(CommonUsages.primary2DAxisClick, out on) && on) State.ulButtonPressed |= 1UL << OpenVR.BtnAxis0;
             if (d.TryGetFeatureValue(CommonUsages.menuButton, out on) && on) State.ulButtonPressed |= 1UL << MenuButton;
+        }
+#else
+        // Meta's runtime straight from its library; buttons are filed under the SteamVR numbers used below
+        private void PollMeta()
+        {
+            XRBoot.RawControllers r;
+            Connected = XRBoot.Controllers(out r) && (r.connected & (Left ? 1u : 2u)) != 0;
+            State = new VRControllerState();
+            Stick = Vector2.zero;
+            Trigger = Grip = 0f;
+            if (!Connected) return;
+            if (Type != "Touch") { Type = "Touch"; Plugin.Log.LogInfo((Left ? "Left" : "Right") + " controller (Meta)"); }
+            Stick = Left ? r.leftStick : r.rightStick;
+            Trigger = Left ? r.leftTrigger : r.rightTrigger;
+            Grip = Left ? r.leftGrip : r.rightGrip;
+            if ((r.buttons & (Left ? 0x100u : 0x1u)) != 0) State.ulButtonPressed |= 1UL << OpenVR.BtnA;
+            if ((r.buttons & (Left ? 0x200u : 0x2u)) != 0) State.ulButtonPressed |= 1UL << OpenVR.BtnAppMenu;
+            if ((r.buttons & (Left ? 0x400u : 0x4u)) != 0) State.ulButtonPressed |= 1UL << OpenVR.BtnAxis0;
+            if (Left && (r.buttons & 0x100000u) != 0) State.ulButtonPressed |= 1UL << MenuButton;
         }
 #endif
         public const int MenuButton = 40;
@@ -132,7 +149,7 @@ namespace FTFVR
 #if XRSDK
             if (!Track.Sim && !XRBoot.Meta && !OpenVR.Init()) return;
 #else
-            if (!Track.Sim && !OpenVR.Init()) return;
+            if (!Track.Sim && !XRBoot.Meta && (!XRBoot.Steam || !OpenVR.Init())) return;
 #endif
             Left.Poll();
             Right.Poll();

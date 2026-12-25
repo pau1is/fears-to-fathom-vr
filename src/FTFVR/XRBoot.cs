@@ -45,7 +45,6 @@ namespace FTFVR
                 Plugin.Log.LogInfo("Flat screen mode (command line): VR not started");
                 return false;
             }
-#if EP4
             string want = Plugin.CfgRuntime.Value;
             bool steam = string.Equals(want, "SteamVR", StringComparison.OrdinalIgnoreCase), meta = string.Equals(want, "Meta", StringComparison.OrdinalIgnoreCase);
             if (!steam && !meta && SteamVRRunning()) { steam = true; Plugin.Log.LogInfo("SteamVR is already running: using it"); }
@@ -54,7 +53,6 @@ namespace FTFVR
                 if (StartMeta()) return true;
                 if (meta) return false;
             }
-#endif
             try
             {
                 if (!OpenVR.IsHmdPresent())
@@ -126,12 +124,17 @@ namespace FTFVR
 
         public static bool Meta;    // running on Meta's own runtime
 
-#if EP4
+        // Episodes 2 and 3 (Unity 2020.3.20, 2021.3.3) need version 1.12.1 of the plugin, Episode 4 (2021.3.22) has 3.4.1, which finds no display interface in the older engines.
         [StructLayout(LayoutKind.Sequential)]
         private struct MetaSettings
         {
+#if EP2 || EP3
+            public ushort sharedDepthBuffer, dashSupport, stereoRenderingMode, colorSpace, lowOverheadMode, protectedContext, focusAware, optimizeBufferDiscards,
+                phaseSync, symmetricProjection, subsampledLayout;
+#else
             public ushort sharedDepthBuffer, dashSupport, stereoRenderingMode, colorSpace, lowOverheadMode, optimizeBufferDiscards, phaseSync, symmetricProjection,
                 subsampledLayout, lateLatching, lateLatchingDebug, enableTrackingOriginStageMode, spaceWarp, depthSubmission, foveatedRenderingMethod;
+#endif
         }
         [DllImport("OculusXRPlugin", CharSet = CharSet.Unicode)]
         [return: MarshalAs(UnmanagedType.I1)]
@@ -141,9 +144,13 @@ namespace FTFVR
         [DllImport("OculusXRPlugin")]
         [return: MarshalAs(UnmanagedType.I1)]
         private static extern bool GetAppShouldQuit();
+#if EP2 || EP3
+        private static bool GetShouldRestartSession() { return false; }    // not in version 1.12.1
+#else
         [DllImport("OculusXRPlugin")]
         [return: MarshalAs(UnmanagedType.I1)]
         private static extern bool GetShouldRestartSession();
+#endif
 
         [DllImport("OculusXRPlugin")]
         [return: MarshalAs(UnmanagedType.I1)]
@@ -236,7 +243,7 @@ namespace FTFVR
                 if (Display != null) InputSub = id.Create();
                 if (Display == null || InputSub == null)
                 {
-                    Plugin.Log.LogInfo("Meta: no headset (is Link connected?)");
+                    Plugin.Log.LogInfo("Meta: the display could not be created (is Link connected?)");
                     StopMeta();
                     return false;
                 }
@@ -284,7 +291,98 @@ namespace FTFVR
             bool l = GetShouldRestartSession();
             if (l != lost) { lost = l; Plugin.Log.LogWarning(l ? "Meta: the Link session was lost, restart the game" : "Meta: the Link session is back"); }
         }
-#endif
+    }
+}
+#else
+// Episode 1 (Unity 2018.4): built-in VR, switched on in the game's data files with two devices: "Oculus" (Meta Horizon Link directly, needs
+// Unity's OVRPlugin.dll) and "OpenVR" (SteamVR). Unity starts the first one that works before the mod is loaded.
+using System;
+using System.Collections;
+using System.Runtime.InteropServices;
+using UnityEngine;
+using UnityEngine.XR;
+
+namespace FTFVR
+{
+    internal static class XRBoot
+    {
+        [StructLayout(LayoutKind.Sequential)]
+        public struct RawControllers    // ovrpControllerState4
+        {
+            public uint connected, buttons, touches, nearTouches;
+            public float leftTrigger, rightTrigger, leftGrip, rightGrip;
+            public Vector2 leftStick, rightStick, leftPad, rightPad;
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 96)] public byte[] rest;   // 32 bytes used, the others are a reserve
+        }
+        [DllImport("OVRPlugin", CallingConvention = CallingConvention.Cdecl)]
+        private static extern int ovrp_GetControllerState4(uint mask, ref RawControllers state);
+
+        public static bool Meta;       // running on Meta's own runtime
+        public static bool Steam { get { return string.Equals(XRSettings.loadedDeviceName, "OpenVR", StringComparison.OrdinalIgnoreCase); } }
+
+        private static bool OnOculus { get { return string.Equals(XRSettings.loadedDeviceName, "Oculus", StringComparison.OrdinalIgnoreCase); } }
+
+        public static IEnumerator Start()
+        {
+            Meta = OnOculus;
+            string want = Plugin.CfgRuntime.Value;
+            bool steam = string.Equals(want, "SteamVR", StringComparison.OrdinalIgnoreCase), meta = string.Equals(want, "Meta", StringComparison.OrdinalIgnoreCase);
+            string to = null;
+            if (OnOculus && !meta)
+            {
+                if (steam || SteamVRRunning()) to = "OpenVR";
+                else if (!XRDevice.isPresent && SteamHeadset()) to = "OpenVR";
+            }
+            else if (Steam && meta) to = "Oculus";
+            if (to != null)
+            {
+                Plugin.Log.LogInfo("VR device " + XRSettings.loadedDeviceName + " -> " + to);
+                Meta = false;
+                XRSettings.LoadDeviceByName(to);
+                yield return null;
+                XRSettings.enabled = true;
+                yield return null;
+                Meta = OnOculus;
+            }
+            Plugin.Log.LogInfo(Meta ? "Meta Horizon Link, without SteamVR: headset present=" + XRDevice.isPresent : "VR device '" + XRSettings.loadedDeviceName + "' present=" + XRDevice.isPresent);
+            if (VRMod.Active) VRRig.Recenter("VR device");
+        }
+
+        private static bool SteamVRRunning()
+        {
+            try { return System.Diagnostics.Process.GetProcessesByName("vrserver").Length > 0; }
+            catch (Exception) { return false; }
+        }
+
+        private static bool SteamHeadset()
+        {
+            try { return OpenVR.IsHmdPresent(); }
+            catch (Exception) { return false; }
+        }
+
+        public static void Recenter()
+        {
+            if (Meta) Track.SoftRecenter();
+            else InputTracking.Recenter();
+        }
+
+        private static int frame = -1;
+        private static bool ok;
+        private static RawControllers raw;
+        private static bool failed;
+        public static bool Controllers(out RawControllers r)
+        {
+            if (frame != Time.frameCount && !failed)
+            {
+                frame = Time.frameCount;
+                raw = new RawControllers();
+                raw.rest = new byte[96];
+                try { ok = ovrp_GetControllerState4(3, ref raw) >= 0; }     // both Touch controllers
+                catch (Exception e) { ok = false; failed = true; Plugin.Log.LogError("Meta: controllers: " + e.Message); }
+            }
+            r = raw;
+            return ok;
+        }
     }
 }
 #endif

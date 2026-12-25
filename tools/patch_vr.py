@@ -1,9 +1,9 @@
 # Turns on Unity's built-in (legacy) VR in Fears to Fathom Episode 1 (Unity 2018.4):
-#  * globalgamemanagers: BuildSettings.enabledVRDevices = ["OpenVR"]   (backup: globalgamemanagers.novr.bak)
+#  * globalgamemanagers: BuildSettings.enabledVRDevices = ["Oculus", "OpenVR", "None"] (backup: globalgamemanagers.novr.bak)
 #  * boot.config: vr-enabled=1                                           (backup: boot.config.novr.bak)
 #  * Plugins/openvr_api.dll
 #
-# Episodes 2 and 4 (Unity 2019.3+, no built-in VR): installs Valve's OpenVR XR plugin (com.valvesoftware.unity.openvr, Runtime folder)
+# Episodes 2 - 4 (Unity 2019.3+, no built-in VR): installs Valve's OpenVR XR plugin (com.valvesoftware.unity.openvr, Runtime folder)
 #  * <Data>/Plugins/x86_64/XRSDKOpenVR.dll + openvr_api.dll
 #  * <Data>/UnitySubsystems/XRSDKOpenVR/UnitySubsystemsManifest.json   (Unity registers the subsystems; the mod starts them)
 # Usage:
@@ -18,7 +18,8 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from serialized_file import SerializedFile, read_string_array, write_string_array  # noqa: E402
 
-DEVICES = ["OpenVR"]
+# The first one that works: Meta Horizon Link directly (needs OVRPlugin.dll), else SteamVR. Without "None" in the list Unity ignores "-vrmode None".
+DEVICES = ["Oculus", "OpenVR", "None"]
 
 
 def data_dir(game):
@@ -68,7 +69,7 @@ XR_FILES = [("x64/XRSDKOpenVR.dll", "Plugins/x86_64/XRSDKOpenVR.dll"),
             ("x64/openvr_api.dll", "Plugins/x86_64/openvr_api.dll"),
             ("UnitySubsystemsManifest.json", "UnitySubsystems/XRSDKOpenVR/UnitySubsystemsManifest.json")]
 
-# Meta Horizon Link without SteamVR (Episode 4): Unity's Oculus XR plugin 3.4.1 (com.unity.xr.oculus, Runtime folder)
+# Meta Horizon Link without SteamVR (Episodes 2-4): Unity's Oculus XR plugin (com.unity.xr.oculus, Runtime folder), 1.12.1 for Episodes 2 and 3, 3.4.1 for Episode 4
 META_FILES = [("x64/OculusXRPlugin.dll", "Plugins/x86_64/OculusXRPlugin.dll"),
               ("x64/OVRPlugin.dll", "Plugins/x86_64/OVRPlugin.dll"),
               ("UnitySubsystemsManifest.json", "UnitySubsystems/OculusXRPlugin/UnitySubsystemsManifest.json")]
@@ -110,7 +111,7 @@ if __name__ == "__main__":
         patch_xr(sys.argv[1], sys.argv[3])
     elif sys.argv[2] == "--meta":
         patch_xr(sys.argv[1], sys.argv[3], META_FILES)
-        if len(sys.argv) > 4:   # newer OVRPlugin.dll: the one in 3.4.1 does not know the Quest 3 controllers
+        if len(sys.argv) > 4:   # newer OVRPlugin.dll: the ones in 1.12.1 and 3.4.1 do not know the Quest 3 controllers
             shutil.copy2(sys.argv[4], os.path.join(data_dir(sys.argv[1]), META_FILES[1][1]))
             print("copied", sys.argv[4], "->", META_FILES[1][1])
     else:

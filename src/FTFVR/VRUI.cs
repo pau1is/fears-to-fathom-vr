@@ -177,24 +177,41 @@ namespace FTFVR
         public static void LateUpdate()
         {
             if (uiCam == null) return;
+            if (Track.Sim && VRRig.Cam != null) VRRig.Cam.fieldOfView = uiCam.fieldOfView = 70f;   // a headset gives both its own lens, whatever the game asks for
             FollowHead();
             PlaceCanvases();
-#if EP4
+#if EP3 || EP4
             VRKeyboard.Update();
             VRKeyboard.Place();
 #endif
             float a = 0f;
             Color tint = Color.black;
+#if !EP4
+            opaque.Clear();
+#endif
             for (int i = fadeImages.Count - 1; i >= 0; i--)
             {
                 Image im = fadeImages[i];
                 if (im == null) { fadeImages.RemoveAt(i); continue; }
+#if !EP4
+                if (im.transform.childCount == 0) im.transform.localScale = Vector3.zero;   // the whole view fades: no dark rectangle on the HUD as well
+#endif
                 if (!im.isActiveAndEnabled) continue;
                 float al = im.color.a * im.canvasRenderer.GetAlpha();
                 CanvasGroup g = im.GetComponentInParent<CanvasGroup>();
+#if EP4
                 if (g != null) al *= g.alpha;
+#else
+                if (g != null && !covers.Contains(g)) al *= g.alpha;
+#endif
                 if (al > a) { a = al; tint = im.color; }
+#if !EP4
+                if (al > 0.98f) opaque.Add(im);
+#endif
             }
+#if !EP4
+            CoverByFades();
+#endif
             if (fade != null)
             {
                 fade.enabled = a > 0.003f;
@@ -302,6 +319,9 @@ namespace FTFVR
 
         private static void Scan()
         {
+#if !EP4
+            if (Time.unscaledTime > fadesAgain) FindFades();
+#endif
             if (hideRaw != Plugin.CfgHideUI.Value)
             {
                 hideRaw = Plugin.CfgHideUI.Value;
@@ -329,6 +349,9 @@ namespace FTFVR
             {
                 if (cv.Canvas == null || !cv.Canvas.isActiveAndEnabled) continue;
                 int moved = 0;
+#if !EP4
+                Hints.Labels(cv.Canvas);
+#endif
                 foreach (Transform t in cv.Canvas.GetComponentsInChildren<Transform>(true))
                     if (t.gameObject.layer != UILayer) { t.gameObject.layer = UILayer; moved++; }
                 if (moved > 0) ReplaceScreenEffects(cv.Canvas.transform);
@@ -376,7 +399,6 @@ namespace FTFVR
             }
             // the HUD comes last: cameras stacked on the main one run their own screen effects over everything drawn before
             if (uiCam != null && top > float.MinValue && uiCam.depth != top + 1f) uiCam.depth = top + 1f;
-            if (Track.Sim && uiCam != null && VRRig.Cam != null) uiCam.fieldOfView = VRRig.Cam.fieldOfView;   // a headset gives both the same lens
 
         }
 
@@ -517,6 +539,69 @@ namespace FTFVR
 
         private static readonly Dictionary<Camera, Camera> covered = new Dictionary<Camera, Camera>();    // switched off -> by whom
 
+#if !EP4
+        // the panels the game's scripts fade with ("blackPanel" fields), whatever the objects are called
+        private static float fadesAgain = float.MaxValue;
+        public static void FindFades()
+        {
+            fadesAgain = fadesAgain == float.MaxValue ? Time.unscaledTime + 1f : float.MaxValue;     // once more when the scripts have started
+            foreach (MonoBehaviour b in Resources.FindObjectsOfTypeAll<MonoBehaviour>())
+            {
+                if (b == null || !b.gameObject.scene.IsValid() || Array.IndexOf(GameCode.Assemblies, b.GetType().Assembly) < 0) continue;
+                foreach (FieldInfo f in b.GetType().GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
+                {
+                    if (f.FieldType != typeof(Image) || f.Name.IndexOf("black", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                    Image im = f.GetValue(b) as Image;
+                    if (im == null || fadeImages.Contains(im) || im.color.maxColorComponent > 0.1f || im.name.IndexOf("dialogue", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                    Canvas cv = im.GetComponentInParent<Canvas>();
+                    foreach (Canvas up in im.GetComponentsInParent<Canvas>(true)) cv = up;
+                    if (cv == null) continue;
+                    Vector2 all = ((RectTransform)cv.transform).rect.size, size = im.rectTransform.rect.size;
+                    Vector3 rel = cv.transform.InverseTransformVector(im.transform.TransformVector(new Vector3(size.x, size.y, 0f)));
+                    if (Mathf.Abs(rel.x) < all.x * 0.9f || Mathf.Abs(rel.y) < all.y * 0.9f) continue;     // a panel behind some text, not the whole screen
+                    fadeImages.Add(im);
+                    Plugin.Log.LogInfo("UI: fade image " + Plugin.Path(im.transform) + " (" + b.GetType().Name + "." + f.Name + ")");
+                }
+            }
+        }
+#endif
+
+#if !EP4
+        // What the game draws under an opaque black panel (key hints during an intro) must not show on the black view.
+        private static readonly List<Image> opaque = new List<Image>();
+        private static readonly List<CanvasGroup> covers = new List<CanvasGroup>();     // ours; alpha 0 = covered
+        private static int coveredBy;
+        private static float coverAgain;
+        private static void CoverByFades()
+        {
+            int key = 0;
+            foreach (Image im in opaque) key = key * 31 + im.GetInstanceID();
+            if (key == coveredBy && (key == 0 || Time.unscaledTime < coverAgain)) return;
+            coveredBy = key;
+            coverAgain = Time.unscaledTime + 0.1f;      // objects that appear meanwhile
+            covers.RemoveAll(g => g == null);
+            foreach (CanvasGroup g in covers) g.alpha = 1f;
+            foreach (Image im in opaque)
+            {
+                Converted own = canvases.Find(c => c.Canvas != null && im.transform.IsChildOf(c.Canvas.transform));
+                if (own == null) continue;
+                foreach (Converted cv in canvases)
+                    if (cv.Canvas != null && cv.Order >> 6 < own.Order >> 6) Cover(cv.Canvas.gameObject);
+                // in its own canvas: everything that comes before it
+                for (Transform t = im.transform; t != own.Canvas.transform; t = t.parent)
+                    for (int i = 0; i < t.GetSiblingIndex(); i++) Cover(t.parent.GetChild(i).gameObject);
+            }
+        }
+
+        private static void Cover(GameObject o)
+        {
+            CanvasGroup g = o.GetComponent<CanvasGroup>();
+            if (g == null) covers.Add(g = o.AddComponent<CanvasGroup>());
+            else if (!covers.Contains(g)) return;       // the game's own
+            g.alpha = 0f;
+        }
+#endif
+
         private static void FindFadesAndHidden(Transform root)
         {
             foreach (Image im in root.GetComponentsInChildren<Image>(true))
@@ -557,7 +642,7 @@ namespace FTFVR
         // The HUD stays where it is (so it can be pointed at) until you look far enough away; then it glides in front of you.
         private static void FollowHead()
         {
-#if EP4
+#if !EP1
             if (Cinema.On)
             {
                 // the credits are part of the picture on the screen
@@ -632,7 +717,7 @@ namespace FTFVR
                 if (!rt.rect.Contains(new Vector2(local.x, local.y))) continue;
                 if (best < 0f || d < best) best = d;
             }
-#if EP4
+#if EP3 || EP4
             if (VRKeyboard.Open)
             {
                 RectTransform rt = (RectTransform)VRKeyboard.Canvas.transform;
@@ -651,7 +736,7 @@ namespace FTFVR
         {
             if (hudAnchor == null) return;
             float width = Mathf.Max(0.1f, Plugin.CfgHudWidth.Value);
-#if EP4
+#if !EP1
             if (Cinema.On) width = Cinema.Width;
 #endif
             for (int i = canvases.Count - 1; i >= 0; i--)
@@ -728,7 +813,7 @@ namespace FTFVR
         {
             foreach (Converted cv in canvases)
                 if (cv.Canvas != null && cv.Canvas.isActiveAndEnabled) yield return cv.Canvas;
-#if EP4
+#if EP3 || EP4
             if (VRKeyboard.Open) yield return VRKeyboard.Canvas;
 #endif
         }

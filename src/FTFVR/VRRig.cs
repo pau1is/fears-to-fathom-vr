@@ -44,7 +44,17 @@ namespace FTFVR
         private static void UpdateLevel(Transform space)
         {
             Level = Quaternion.identity;
-            if (space == null || Vector3.Angle(space.up, Vector3.up) < 25f) return;   // cars on a slope keep their tilt
+#if EP1 || EP2
+            // The walking player always stands upright. A physics step that hits furniture or a stair tips it for a moment, before the game's
+            // script straightens it again: levelling that would tilt the whole view for one frame.
+            if (space != null && Locomotion.Body != null && space.IsChildOf(Locomotion.Body)) return;
+#endif
+#if EP1
+            const float slope = 3f;     // no cars here; the bed is tipped by 24 degrees
+#else
+            const float slope = 25f;    // cars on a slope keep their tilt
+#endif
+            if (space == null || Vector3.Angle(space.up, Vector3.up) < slope) return;
             Vector3 f = Vector3.ProjectOnPlane(space.forward, Vector3.up);
             if (f.sqrMagnitude < 0.05f) f = Vector3.ProjectOnPlane(space.forward.y > 0f ? -space.up : space.up, Vector3.up);
             if (f.sqrMagnitude < 1e-4f) return;
@@ -58,12 +68,34 @@ namespace FTFVR
                 foreach (Camera c in go.GetComponentsInChildren<Camera>(true))
                 {
                     if (c.targetTexture != null || c.transform.parent == null || bases.ContainsKey(c.GetInstanceID())) continue;
+#if EP3
+                    RealScale(c.transform);
+#endif
                     bases[c.GetInstanceID()] = c.transform.localPosition;
                     if (!Track.Sim) XRDevice.DisableAutoXRCameraTracking(c, true);
                     Plugin.Log.LogInfo("Camera " + Plugin.Path(c.transform) + " tag " + c.tag + " base " + c.transform.localPosition.ToString("F2") + " pitch " + c.transform.localEulerAngles.x.ToString("F0")
                         + (c.gameObject.activeInHierarchy ? "" : " (inactive)"));
                 }
         }
+
+#if EP3
+        // The seats of Episode 3 (bike, dad's car, sofa, computer chair) are scaled by 2. That doubles the distance between the eyes and every head
+        // movement: the world looks like a toy. A node in between brings the camera back to 1:1, the seat and what else is on it stay as they are.
+        private static void RealScale(Transform cam)
+        {
+            Transform seat = cam.parent;
+            Vector3 k = seat.lossyScale;
+            if (Mathf.Abs(k.x - 1f) < 0.02f || k.x < 0.01f || Mathf.Abs(k.y / k.x - 1f) > 0.01f || Mathf.Abs(k.z / k.x - 1f) > 0.01f) return;
+            Transform node = new GameObject("FTFVR_Scale").transform;
+            node.SetParent(seat, false);
+            node.localScale = Vector3.one / k.x;
+            Vector3 p = cam.localPosition * k.x, size = cam.localScale;
+            Quaternion q = cam.localRotation;
+            cam.SetParent(node, false);
+            cam.localPosition = p; cam.localRotation = q; cam.localScale = size;
+            Plugin.Log.LogInfo("Scale of " + Plugin.Path(seat) + " is " + k.x.ToString("F2") + ": camera set to 1:1");
+        }
+#endif
 
         public static Vector3 TrackedHeadPosition() { return Track.Pos(XRNode.Head); }
 
@@ -93,11 +125,7 @@ namespace FTFVR
             keepHeight &= y < -0.25f;
             Track.Height = keepHeight ? y : 0f;
             Track.Recentred();
-#if XRSDK
             XRBoot.Recenter();
-#else
-            InputTracking.Recenter();
-#endif
             Shift = Vector3.zero;
             Locomotion.OnRecenter();
             VRUI.ResetHud();
@@ -327,7 +355,8 @@ namespace FTFVR
 #if EP4
                     if (ZombieVR.Sight(out o, out d)) len = 25f; else { o = AimRight.position; d = AimRight.forward; }
 #endif
-                    if (Physics.Raycast(o, d, out hit, len, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore)) len = hit.distance;
+                    Ray past = VRAim.PastBody(new Ray(o, d));
+                    if (Physics.Raycast(past, out hit, len, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore)) len = Vector3.Distance(o, hit.point);
                     float ui = VRUI.HoverDistance;
                     if (ui > 0f && ui < len) len = ui;
                     laser.SetPosition(0, o);
@@ -347,7 +376,7 @@ namespace FTFVR
                         // the game's ray has no length limit: put the dot on the real hit, not at the end of the short laser
                         float rd = len;
                         RaycastHit far;
-                        if (active && Physics.Raycast(AimRight.position, AimRight.forward, out far, 100f)) rd = far.distance;
+                        if (active && Physics.Raycast(VRAim.PastBody(VRAim.Current), out far, 100f)) rd = Vector3.Distance(AimRight.position, far.point);
                         float ui = VRUI.HoverDistance;
                         if (ui > 0f && ui < rd) rd = ui;
                         reticle.position = AimRight.position + AimRight.forward * Mathf.Max(0.02f, rd - 0.01f);

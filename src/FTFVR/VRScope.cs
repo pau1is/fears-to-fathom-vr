@@ -255,16 +255,6 @@ namespace FTFVR
 
         // ---------------------------------------------------------------- objects
 
-        // a layer the game has no name for
-        internal static int FreeLayer
-        {
-            get
-            {
-                for (int i = 31; i >= 8; i--) if (LayerMask.LayerToName(i) == "") return i;
-                return 31;
-            }
-        }
-
         private static void Build()
         {
             if (cam == null)
@@ -275,25 +265,17 @@ namespace FTFVR
                 cam.enabled = false;
                 if (!Track.Sim) XRDevice.DisableAutoXRCameraTracking(cam, true);
             }
-            layer = FreeLayer;
+            layer = Gfx.FreeLayer;
             if (lens != null) return;
             discMesh = Disc();
             ringMesh = Ring();
             quadMesh = Quad();
             frameMesh = Frame();
-            lensMat = Mat(4900);
-            blackMat = Mat(4901);
+            lensMat = Gfx.Mat(4900);
+            blackMat = Gfx.Mat(4901);
             blackMat.color = Color.black;
             lens = Part("FTFVR_Lens", lensMat);
             surround = Part("FTFVR_LensSurround", blackMat);
-        }
-
-        internal static Material Mat(int queue)
-        {
-            Material m = new Material(Shader.Find("UI/Default") ?? Shader.Find("Sprites/Default"));
-            m.SetInt("unity_GUIZTestMode", (int)UnityEngine.Rendering.CompareFunction.Always);   // never hidden by walls
-            m.renderQueue = queue;
-            return m;
         }
 
         private static GameObject Part(string name, Material m)

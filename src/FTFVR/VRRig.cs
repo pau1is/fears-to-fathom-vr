@@ -214,6 +214,9 @@ namespace FTFVR
 
         private static Camera PickCamera()
         {
+#if EP4
+            if (ZombieVR.On) return ZombieVR.Cam;
+#endif
             Camera m = Camera.main;
             if (m != null && m.isActiveAndEnabled && m.targetTexture == null && m.stereoTargetEye != StereoTargetEyeMask.None) return m;
             // the game sometimes renders through a camera that isn't tagged MainCamera: take the deepest enabled stereo one
@@ -308,7 +311,7 @@ namespace FTFVR
 #if EP4
             bool leftFree = !Plugin.CfgItemsInHand.Value || !HeldItems.HandBusy(true), rightFree = !Plugin.CfgItemsInHand.Value || !HeldItems.HandBusy(false);
             SetVisible(LeftHand, show && VRControllers.Left.Connected && leftFree && !Scoped);
-            SetVisible(RightHand, show && VRControllers.Right.Connected && rightFree && !Scoped);
+            SetVisible(RightHand, show && VRControllers.Right.Connected && rightFree && !Scoped && !ZombieVR.GunShown);
 #else
             SetVisible(LeftHand, show && VRControllers.Left.Connected && itemHand != LeftHand);
             SetVisible(RightHand, show && VRControllers.Right.Connected && itemHand != RightHand);
@@ -321,7 +324,10 @@ namespace FTFVR
                 {
                     Vector3 o = AimRight.position, d = AimRight.forward;
                     RaycastHit hit;
-                    if (Physics.Raycast(o, d, out hit, laserLength, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore)) len = hit.distance;
+#if EP4
+                    if (ZombieVR.Sight(out o, out d)) len = 25f; else { o = AimRight.position; d = AimRight.forward; }
+#endif
+                    if (Physics.Raycast(o, d, out hit, len, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore)) len = hit.distance;
                     float ui = VRUI.HoverDistance;
                     if (ui > 0f && ui < len) len = ui;
                     laser.SetPosition(0, o);
@@ -465,6 +471,7 @@ namespace FTFVR
                 UpdatePoses();
 #if EP4
                 VRScope.Place();
+                ZombieVR.Place();
 #endif
             }
             catch (System.Exception) { }

@@ -68,8 +68,13 @@ namespace FTFVR
             {
                 char c = k == "space" ? ' ' : k[0];
                 TMP_InputField.ContentType ct = field.contentType;
-                if (ct == TMP_InputField.ContentType.IntegerNumber && !char.IsDigit(c) && c != '-') return;
-                if (ct == TMP_InputField.ContentType.DecimalNumber && !char.IsDigit(c) && c != '-' && c != '.') return;
+                if (ct == TMP_InputField.ContentType.DecimalNumber && (c == '.' || c == ','))
+                {
+                    // the game compares the text with float.ToString(): Windows' own decimal separator (a comma in Russian). Either key types it.
+                    c = System.Globalization.CultureInfo.CurrentCulture.NumberFormat.NumberDecimalSeparator[0];
+                    if (t.IndexOf(c) >= 0) return;
+                }
+                else if ((ct == TMP_InputField.ContentType.IntegerNumber || ct == TMP_InputField.ContentType.DecimalNumber) && !char.IsDigit(c) && c != '-') return;
                 if (field.characterLimit > 0 && t.Length >= field.characterLimit) return;
                 field.text = t + c;
             }

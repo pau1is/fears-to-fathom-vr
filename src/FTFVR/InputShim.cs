@@ -212,8 +212,35 @@ namespace FTFVR
         }
 #endif
 
-        public static bool get_anyKey() { return Input.anyKey || (VR && AnyVR(0)); }
-        public static bool get_anyKeyDown() { return Input.anyKeyDown || (VR && AnyVR(1)); }
+        // Unity also counts the controllers as joysticks. On Meta's runtime merely touching a trigger or stick is a joystick button there,
+        // so "any key" would stay on for as long as the controllers are held (the intro waits for it to be let go).
+        public static bool get_anyKey() { return VR ? AnyVR(0) || (Input.anyKey && AnyReal(0)) : Input.anyKey; }
+        public static bool get_anyKeyDown() { return VR ? AnyVR(1) || (Input.anyKeyDown && AnyReal(1)) : Input.anyKeyDown; }
+
+        private static List<KeyCode> realKeys;
+        private static bool AnyReal(int mode)     // keyboard and mouse only
+        {
+            if (realKeys == null)
+            {
+                realKeys = new List<KeyCode>();
+                foreach (KeyCode k in Enum.GetValues(typeof(KeyCode))) if (k != KeyCode.None && k < KeyCode.JoystickButton0 && !realKeys.Contains(k)) realKeys.Add(k);
+            }
+            foreach (KeyCode k in realKeys) if (mode == 0 ? Input.GetKey(k) : Input.GetKeyDown(k)) return true;
+            return false;
+        }
+
+        // the same for the menus' own "Submit" / "Cancel" buttons and arrow axes (VRPointerInput): keyboard only.
+        // On Meta's runtime A is "joystick button 0" = Submit, which pressed the selected answer a second time.
+        public static bool KeyboardButtonDown(string n)
+        {
+            KeyCode k = ButtonKey(n);
+            return Input.GetKeyDown(k) || (k == KeyCode.Return && Input.GetKeyDown(KeyCode.KeypadEnter));
+        }
+        public static float KeyboardAxis(string n)
+        {
+            return n == "Horizontal" ? Keys(KeyCode.RightArrow, KeyCode.RightArrow) - Keys(KeyCode.LeftArrow, KeyCode.LeftArrow)
+                : n == "Vertical" ? Keys(KeyCode.UpArrow, KeyCode.UpArrow) - Keys(KeyCode.DownArrow, KeyCode.DownArrow) : 0f;
+        }
 
         private static bool AnyVR(int mode)
         {

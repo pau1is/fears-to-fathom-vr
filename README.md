@@ -30,6 +30,8 @@ Episodes 1 and 2 are tested with a Quest 3 over Link + SteamVR. Episode 4 is tes
   - you wipe the dirty binoculars by hand;
   - the flashlight is in your left hand and the held item in your right;
   - an on-screen keyboard opens for the tower's computer;
+  - the zombie shooter on the tower's computer is played from the inside, with the shotgun in your right hand (`InsideVR` in the `[ZombieGame]` section turns this off);
+  - the end credits play on a fixed cinema screen;
   - control hints show controller buttons.
 - Settings are in `BepInEx/config/ftf.vr.cfg` and take effect while the game runs.
 
@@ -61,6 +63,7 @@ Controls for Episode 4, where they differ:
 | Right stick up / down | Zoom while looking through the binoculars or the photo camera |
 | Left trigger | Flashlight |
 | A | Get up, get out |
+| Zombie shooter | Right trigger shoots, right grip reloads, sticks walk and turn, left stick click sprints, Y returns to the computer |
 
 Episode 1 uses different buttons:
 - A uses items (game keys E/G);

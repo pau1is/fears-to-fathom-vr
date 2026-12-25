@@ -41,6 +41,18 @@ namespace FTFVR
                     if (!had) { rayMode = false; rayDir = VRAim.Use ? VRAim.Current.direction : Vector3.forward; }
                     if (target != null && (!items.Contains(target) || !Visible(target))) target = null;
                     if (target == null && !rayMode) target = had && SameScreen() ? Nearest(lastPlace) : First();
+                    if (preferred != null)
+                    {
+                        if (Time.unscaledTime > preferredUntil) preferred = null;
+                        else
+                        {
+                            // the item on top at that place of its window (invisible buttons lie over pictures)
+                            GameObject top = Visible(preferred) || hits.Count > 0 ? hits[0].gameObject : null;
+                            if (top != null && top.transform.IsChildOf(preferred.transform.parent))
+                                foreach (GameObject g in items)
+                                    if (g != null && top.transform.IsChildOf(g.transform) && g.transform.IsChildOf(preferred.transform.parent)) { target = g; preferred = null; rayMode = false; break; }
+                        }
+                    }
                     known.Clear();
                     foreach (GameObject g in items) known.Add(g.GetInstanceID());
                 }
@@ -209,6 +221,10 @@ namespace FTFVR
             }
             return best;
         }
+
+        private static GameObject preferred;   // to be marked as soon as it shows up
+        private static float preferredUntil;
+        public static void Prefer(GameObject g) { preferred = g; preferredUntil = Time.unscaledTime + 2f; }
 
         private static GameObject First()
         {

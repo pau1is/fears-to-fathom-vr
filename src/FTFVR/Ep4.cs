@@ -25,7 +25,16 @@ namespace FTFVR
             try { h.Patch(AccessTools.Method(typeof(Matchbox), "Update"), null, null, new HarmonyMethod(AccessTools.Method(typeof(Ep4), "MatchTranspiler"))); }
             catch (Exception e) { Plugin.Log.LogError("Patch Matchbox.Update: " + e.Message); }
             Patch(h, typeof(ScratchCardAsset.ScratchCard), "Update", "SkipInVR", null);   // VRScope wipes the lens
-            Patch(h, typeof(ComputerManager), "ZombieFullScreen", "SkipInVR", null);   // would throw a flat camera over both eyes; the window is enough
+            try { ZombieVR.Apply(h); }
+            catch (Exception e) { Plugin.Log.LogError("Patch zombie game: " + e.Message); }
+            foreach (Type t in new List<Type>(typeof(ConsoleManager).GetNestedTypes(AccessTools.all)) { typeof(ConsoleManager) })
+                foreach (string name in new[] { "CommandEntered", "MoveNext" })
+                {
+                    MethodInfo m = AccessTools.DeclaredMethod(t, name);
+                    if (m == null) continue;
+                    try { h.Patch(m, null, null, new HarmonyMethod(AccessTools.Method(typeof(Ep4), "ConsoleTranspiler"))); }
+                    catch (Exception e) { Plugin.Log.LogError("Patch console " + t.Name + "." + name + ": " + e.Message); }
+                }
             Patch(h, typeof(ButtonDesktop), "OnPointerClick", "IconPrefix", null);
             Patch(h, typeof(F2FLocalizedText), "GetLocalizedText", null, "HintPostfix");
         }
@@ -59,9 +68,82 @@ namespace FTFVR
                 if (rb != null) UnityEngine.Object.DestroyImmediate(rb);
                 Plugin.Log.LogInfo("Seat " + Plugin.Path(body) + " fixed to the cabin at " + body.localPosition.ToString("F2"));
             }
-            body.localRotation = Quaternion.Euler(0f, __instance.yRotation, 0f);
-            __instance.transform.localRotation = Quaternion.identity;
+            // Every seat is a loose, weightless Rigidbody. The binoculars / mug in the hand are its only colliders: touching the railing with
+            // them pushed the seat away, and the player drifted off through the air.
+            Rigidbody loose = body.GetComponent<Rigidbody>();
+            if (loose != null && !loose.isKinematic)
+            {
+                loose.isKinematic = true;
+                Plugin.Log.LogInfo("Seat " + Plugin.Path(body) + " held in place at " + body.localPosition.ToString("F2"));
+            }
+            float yaw = __instance.yRotation;
+            WatchTowerManager tower = GameManager.instance.watchTowerManager;
+            bool wake = tower != null && __instance == tower.bedMovingCamSeq5;
+            if (wake)
+            {
+                if (wakeBed != __instance) { wakeBed = __instance; wakeYaw = yaw; }
+                yaw = wakeYaw;
+            }
+            body.localRotation = Quaternion.Euler(0f, yaw, 0f);
+            Sit(__instance);
+            __instance.transform.localRotation = Quaternion.Euler(0f, seatTurn, 0f);
+            if (wake) WakeLook(__instance, tower);
             return false;
+        }
+
+        // Right stick turns in a seat: kept here, because SeatLook sets the seat's rotation every frame.
+        private static DrivingCam seat;
+        private static Vector3 seatHome;
+        private static float seatTurn;
+
+        private static void Sit(DrivingCam s)
+        {
+            if (seat == s) return;
+            LeaveSeat();
+            seat = s;
+            seatHome = s.transform.localPosition;
+            seatTurn = 0f;
+        }
+
+        private static void LeaveSeat()
+        {
+            if (seat != null) seat.transform.localPosition = seatHome;
+            seat = null;
+        }
+
+        // turns the seat around the head; false: this rig is not one of the seats
+        public static bool TurnSeat(Transform space, float degrees)
+        {
+            DrivingCam s = space.GetComponent<DrivingCam>();
+            if (s == null) return false;
+            Sit(s);
+            Vector3 head = VRRig.Cam.transform.position;
+            seatTurn = Mathf.Repeat(seatTurn + degrees, 360f);
+            space.localRotation = Quaternion.Euler(0f, seatTurn, 0f);
+            space.position += head - VRRig.Cam.transform.position;
+            return true;
+        }
+
+        // re-centred: the head is in the middle of the seat again, wherever the turns had moved it
+        public static void OnRecenter() { if (seat != null) seat.transform.localPosition = seatHome; }
+
+        // Waking up on day 5: the game lets the player get up only after they looked down from the ceiling and ahead, and it reads that
+        // from the mouse look angles (WatchTowerManager.Seq5Update / BedGetUp). Give it the head's angles instead.
+        private static DrivingCam wakeBed;
+        private static float wakeYaw;           // the seat's own heading: yRotation holds the head's
+        private static bool wakeLogged;
+        private static void WakeLook(DrivingCam bed, WatchTowerManager tower)
+        {
+            if (VRRig.Cam == null || !VRRig.Cam.transform.IsChildOf(bed.transform)) return;
+            UIManager ui = GameManager.instance.uIManager;
+            if (ui == null || ui.inTransition) return;     // still fading in: what happens next should be seen
+            Vector3 f = VRRig.Cam.transform.forward;
+            if (bed.playerBody.parent != null) f = bed.playerBody.parent.InverseTransformDirection(f);
+            bed.xRotation = -Mathf.Asin(Mathf.Clamp(f.y, -1f, 1f)) * Mathf.Rad2Deg;
+            bed.yRotation = Mathf.Atan2(f.x, f.z) * Mathf.Rad2Deg;
+            if (tower.seq5CanGetOutOfBed == wakeLogged) return;
+            wakeLogged = tower.seq5CanGetOutOfBed;
+            if (wakeLogged) Plugin.Log.LogInfo("Bed (day 5): getting up allowed, head pitch " + bed.xRotation.ToString("F0") + " yaw " + bed.yRotation.ToString("F0"));
         }
 
         // ---------------------------------------------------------------- per-frame
@@ -72,6 +154,7 @@ namespace FTFVR
         public static void Update()
         {
             NoBlur();
+            if (seat != null && VRRig.Cam != null && !VRRig.Cam.transform.IsChildOf(seat.transform)) LeaveSeat();
             GameManager gm = GameManager.instance;
             if (Time.unscaledTime >= nextFind)
             {
@@ -130,6 +213,7 @@ namespace FTFVR
         // the walking player, not the one inside the zombie game (its camera draws into a texture on the computer's screen)
         public static bool IsPlayer(FirstPersonController p)
         {
+            if (ZombieVR.On) return p == ZombieVR.Player;
             return p.playerCamera == null || p.playerCamera.targetTexture == null;
         }
 
@@ -140,11 +224,7 @@ namespace FTFVR
         {
             get
             {
-                MinigameManager z = MinigameManager.instance;
-                if (z == null || !z.gamePlaying || z.dead) return false;
-                GameManager gm = GameManager.instance;
-                return gm == null || gm.uIManager == null || gm.uIManager.computerManager == null
-                    || gm.uIManager.computerManager.zombieFocused || gm.uIManager.computerManager.zombieFullScreen;
+                return ZombieVR.On || ZombieVR.Playing;
             }
         }
 
@@ -214,6 +294,22 @@ namespace FTFVR
             if (!on) return;
             __instance.xRotation = Mathf.DeltaAngle(peePitch, e.x);
             __instance.yRotation += Mathf.DeltaAngle(__instance.yRotation, e.y);
+        }
+
+        // The computer's console adds lines with "line.transform.parent = content", which keeps their world rotation. The screen is turned
+        // towards the player in VR, so new lines stood at an angle to it: let them take the screen's rotation.
+        private static IEnumerable<CodeInstruction> ConsoleTranspiler(IEnumerable<CodeInstruction> code)
+        {
+            MethodInfo set = typeof(Transform).GetProperty("parent").GetSetMethod();
+            foreach (CodeInstruction c in code)
+            {
+                if (c.operand as MethodInfo == set) { c.opcode = System.Reflection.Emit.OpCodes.Call; c.operand = AccessTools.Method(typeof(Ep4), "AddLine"); }
+                yield return c;
+            }
+        }
+        private static void AddLine(Transform line, Transform content)
+        {
+            line.SetParent(content, !VRMod.Active);
         }
 
         // computer icons need a double click: one press is enough in VR

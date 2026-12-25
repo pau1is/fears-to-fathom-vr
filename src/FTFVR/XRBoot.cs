@@ -278,9 +278,8 @@ namespace FTFVR
             if (inputLogs < 40 && Time.unscaledTime > nextInputLog)
             {
                 bool ok = VRControllers.Left.Connected && VRControllers.Right.Connected;
-                nextInputLog = Time.unscaledTime + (ok ? 30f : 5f);
-                inputLogs++;
-                Plugin.Log.LogInfo("Meta: " + InputState());
+                nextInputLog = Time.unscaledTime + 5f;
+                if (!ok) { inputLogs++; Plugin.Log.LogInfo("Meta: " + InputState()); }
             }
             bool l = GetShouldRestartSession();
             if (l != lost) { lost = l; Plugin.Log.LogWarning(l ? "Meta: the Link session was lost, restart the game" : "Meta: the Link session is back"); }

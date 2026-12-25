@@ -387,6 +387,7 @@ namespace FTFVR
             // panels parked outside the screen (slide-in menus) must stay invisible: clip to the canvas
             if (c.GetComponent<RectMask2D>() == null) c.gameObject.AddComponent<RectMask2D>();
             ReplaceSoftMasks(c.transform);
+            MuteMeters(c.transform);
             ReplaceScreenEffects(c.transform);
             string was = c.renderMode.ToString();
             c.renderMode = RenderMode.WorldSpace;
@@ -442,6 +443,18 @@ namespace FTFVR
             else if (sc.uiScaleMode == CanvasScaler.ScaleMode.ConstantPixelSize) f = sc.scaleFactor;
             if (f <= 0.0001f) f = 1f;
             return screen / f;
+        }
+
+        // A slider whose handle is switched off only shows a value (the microphone level while hiding): it must not be picked like a menu item,
+        // or A presses it instead of getting out.
+        private static void MuteMeters(Transform root)
+        {
+            foreach (Slider s in root.GetComponentsInChildren<Slider>(true))
+            {
+                if (s.handleRect == null || s.handleRect.gameObject.activeSelf) continue;
+                foreach (Graphic g in s.GetComponentsInChildren<Graphic>(true)) g.raycastTarget = false;
+                Plugin.Log.LogInfo("UI: " + Plugin.Path(s.transform) + " only shows a value: not a menu item");
+            }
         }
 
         // SoftMask (asset used by the phone UI) works in screen space and smears in VR: use a plain rectangular mask instead
@@ -544,6 +557,15 @@ namespace FTFVR
         // The HUD stays where it is (so it can be pointed at) until you look far enough away; then it glides in front of you.
         private static void FollowHead()
         {
+#if EP4
+            if (Cinema.On)
+            {
+                // the credits are part of the picture on the screen
+                hudAnchor.localPosition = new Vector3(0f, 0f, Cinema.Distance);
+                hudAnchor.localRotation = Quaternion.identity;
+                return;
+            }
+#endif
             Vector3 hp; Quaternion hr;
             if (!VRRig.HeadPose(out hp, out hr)) return;
             Transform space = hudAnchor.parent;
@@ -581,6 +603,18 @@ namespace FTFVR
 
         // Re-place the HUD in front of the view right now (re-centre, scene change).
         public static void ResetHud() { hudPlaced = false; }
+        public static void Rescan() { nextScan = 0f; }
+
+        // back to being drawn by the game's own camera
+        public static void Release(Canvas c, Camera cam)
+        {
+            canvases.RemoveAll(x => x.Canvas == c);
+            seen.Remove(c.GetInstanceID());
+            c.renderMode = RenderMode.ScreenSpaceCamera;
+            c.worldCamera = cam;
+            CanvasScaler sc = c.GetComponent<CanvasScaler>();
+            if (sc != null) { sc.enabled = false; sc.enabled = true; }   // sets the screen's scale again
+        }
 
         // distance along the ray to the nearest visible HUD canvas, or -1
         public static float RayHit(Ray ray)
@@ -617,6 +651,9 @@ namespace FTFVR
         {
             if (hudAnchor == null) return;
             float width = Mathf.Max(0.1f, Plugin.CfgHudWidth.Value);
+#if EP4
+            if (Cinema.On) width = Cinema.Width;
+#endif
             for (int i = canvases.Count - 1; i >= 0; i--)
             {
                 Converted cv = canvases[i];
@@ -717,6 +754,10 @@ namespace FTFVR
                 return VRUI.PointerScreen;
             }
         }
+
+        // A and the stick reach the menus through VRNav only
+        public override bool GetButtonDown(string name) { return VRMod.Active ? InputShim.KeyboardButtonDown(name) : base.GetButtonDown(name); }
+        public override float GetAxisRaw(string name) { return VRMod.Active ? InputShim.KeyboardAxis(name) : base.GetAxisRaw(name); }
 
         public override bool GetMouseButtonDown(int button)
         {

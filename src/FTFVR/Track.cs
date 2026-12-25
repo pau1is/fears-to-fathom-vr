@@ -325,6 +325,32 @@ namespace FTFVR
                     CharacterController bc = UnityEngine.Object.FindObjectOfType<CharacterController>();
                     Plugin.Log.LogInfo("SIM = body height " + bc.height.ToString("F2") + " grounded " + bc.isGrounded + " eyes " + VRRig.Cam.transform.position.y.ToString("F2") + " matches " + UnityEngine.Object.FindObjectsOfType<MatchStick>().Length + " dot " + GameManager.instance.uIManager.interactableObjectUI.dot.enabled + " state " + GameManager.instance.watchTowerManager.state + " inTransition " + GameManager.instance.uIManager.inTransition + " stove open " + GameManager.instance.watchTowerManager.isStoveOpen + " gas " + GameManager.instance.watchTowerManager.gasOnWood + " fire " + GameManager.instance.watchTowerManager.fireLit);
                     break;
+                case "zombie": // aim at the nearest zombie's head that can be seen
+                    Transform zh = null;
+                    foreach (Zombie zo in UnityEngine.Object.FindObjectsOfType<Zombie>())
+                        foreach (Collider zc in zo.GetComponentsInChildren<Collider>())
+                        {
+                            RaycastHit zr;
+                            if (zo.isDead || !zc.name.Contains("Head") || !Physics.Linecast(VRRig.Cam.transform.position, zc.bounds.center, out zr) || zr.collider != zc) continue;
+                            if (zh == null || Vector3.Distance(zh.position, VRRig.Cam.transform.position) > Vector3.Distance(zc.transform.position, VRRig.Cam.transform.position)) zh = zc.transform;
+                        }
+                    if (zh == null) { Plugin.Log.LogInfo("SIM = no zombie in sight"); break; }
+                    simRot[XRNode.Head] = Quaternion.Inverse(SpaceNow()) * Quaternion.LookRotation(Middle(zh) - VRRig.Cam.transform.position);
+                    Vector3 zf, zd; if (!ZombieVR.Sight(out zf, out zd)) zf = VRRig.AimRight.position;
+                    Vector3 za = Middle(zh) - zf;
+                    simRot[XRNode.RightHand] = Quaternion.Inverse(SpaceNow()) * Quaternion.LookRotation(za) * Quaternion.Inverse(Quaternion.Inverse(VRRig.RightHand.rotation) * VRRig.AimRight.rotation);
+                    Plugin.Log.LogInfo("SIM = " + Plugin.Path(zh) + " " + za.magnitude.ToString("F1") + " m, score " + MinigameManager.instance.score);
+                    break;
+                case "tree":   // tree Object : everything below it
+                    foreach (Transform t in Named(line.Substring(5)))
+                        foreach (Transform ch in t.GetComponentsInChildren<Transform>(true))
+                        {
+                            string cs = "";
+                            foreach (Component k in ch.GetComponents<Component>())
+                                if (k != null && !(k is Transform)) { Behaviour kb = k as Behaviour; Camera kc = k as Camera; cs += " " + k.GetType().Name + (kb != null && !kb.enabled ? "(off)" : "") + (kc != null ? "[depth " + kc.depth + " mask " + kc.cullingMask.ToString("X") + " fov " + kc.fieldOfView + " near " + kc.nearClipPlane + " far " + kc.farClipPlane + " " + kc.clearFlags + (kc.targetTexture != null ? " ->tex" : "") + "]" : ""); }
+                            Plugin.Log.LogInfo("SIM = " + Plugin.Path(ch) + (ch.gameObject.activeSelf ? "" : " (inactive)") + " L" + ch.gameObject.layer + " at " + ch.localPosition.ToString("F2") + " rot " + ch.localEulerAngles.ToString("F0") + " scale " + ch.localScale.ToString("F2") + cs);
+                        }
+                    break;
                 case "tp":     // tp x y z : the floor under this point
                     GameObject mover = new GameObject("tp");
                     mover.transform.position = new Vector3(F(p[1]), F(p[2]), F(p[3]));

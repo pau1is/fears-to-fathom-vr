@@ -45,6 +45,8 @@ namespace FTFVR
         internal static ConfigEntry<string> CfgPerformance;
         internal static ConfigEntry<bool> CfgAutoResolution;
         internal static ConfigEntry<string> CfgRuntime;
+        internal static ConfigEntry<bool> CfgZombieVR;
+        internal static ConfigEntry<string> CfgZombieGrip;
 #endif
         internal static ConfigEntry<bool> CfgNoBlurEffects;
         internal static ConfigEntry<float> CfgHudFollowAngle;
@@ -112,6 +114,8 @@ namespace FTFVR
 #if EP4
             CfgPerformance = Config.Bind("Graphics", "Performance", "Balanced", "Original = the game's own settings; Balanced = cheaper landscape and distant shadows, hardly visible; Fast = shorter shadows, simpler trees.");
             CfgRuntime = Config.Bind("VR", "Runtime", "Auto", "Auto = Meta Horizon Link directly, SteamVR only if it is already running or Link isn't there; Meta = only Meta Horizon Link; SteamVR = only SteamVR. Takes effect at the next start.");
+            CfgZombieVR = Config.Bind("ZombieGame", "InsideVR", true, "The shooter on the tower's computer is played from the inside: 6DOF view, shotgun in the right hand, Y = back to the computer. Off: it stays in its window (left stick walks, right stick looks).");
+            CfgZombieGrip = Config.Bind("ZombieGame", "Grip", "0.45,-0.3,0", "Where the hand holds the shotgun: -1..1 along its length (1 = stock), height and width. Takes effect at the next round.");
             CfgAutoResolution = Config.Bind("Graphics", "AutoResolution", false, "Lower the resolution (down to 80% of RenderScale) and use at most 2x MSAA while the graphics card can't keep up, e.g. in tall grass; raise both (up to 112%) where there is time.");
 #endif
             CfgMsaa = Config.Bind("Graphics", "MSAA",
@@ -240,6 +244,7 @@ namespace FTFVR
 #if EP4
             if (VRMod.ActiveNow()) VRRig.CaptureBases(s);
             if (mode == LoadSceneMode.Additive) return;     // the zombie game opening on the computer
+            if (VRMod.ActiveNow()) Cinema.OnSceneLoaded();
 #endif
             if (VRMod.Active) VRRig.Recenter("scene " + s.name);
         }
@@ -267,6 +272,9 @@ namespace FTFVR
             VRMod.Work.Start();
             Track.UpdateSim();
             VRControllers.Poll();
+#if EP4
+            ZombieVR.Tick();
+#endif
             VRRig.Update();
             ScreenEffects.Update();
             VRRig.ApplyHead();
@@ -300,6 +308,7 @@ namespace FTFVR
             HeldItems.LateUpdate();
 #if EP4
             VRScope.Place();
+            ZombieVR.Place();
 #endif
             VRUI.LateUpdate();
             VRMod.Work.Stop();

@@ -110,6 +110,9 @@ namespace FTFVR
 
         private static void RotateAroundHead(Transform t, float degrees)
         {
+#if EP4
+            if (Ep4.TurnSeat(t, degrees)) return;
+#endif
             Vector3 pivot = VRRig.Cam.transform.position;
             t.RotateAround(pivot, Vector3.up, degrees);
         }
@@ -219,6 +222,9 @@ namespace FTFVR
         public static void OnRecenter()
         {
             if (haveHeadBase && headJoint != null) headJoint.localPosition = headBase;
+#if EP4
+            Ep4.OnRecenter();
+#endif
         }
     #if XRSDK
         // ---------------------------------------------------------------- Episode 2: FirstPersonController (CharacterController)
@@ -239,6 +245,7 @@ namespace FTFVR
         {
             if (!p.CanMove) return false;
 #if EP4
+            if (ZombieVR.On) return !GameManager.instance.isPaused;
             return GameManager.instance == null || !(GameManager.instance.isPaused || GameManager.instance.onComputer);
 #else
             escPhone ph = fFpcPhone != null ? fFpcPhone.GetValue(p) as escPhone : null;

@@ -1,5 +1,5 @@
 @echo off
-title Fears to Fathom VR - Ironbark Lookout
+title Fears to Fathom VR
 if not exist "%~dp0installer\install.ps1" (
   echo Please unpack the whole zip archive first, then start Install.cmd again.
   pause

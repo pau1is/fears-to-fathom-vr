@@ -10,7 +10,7 @@ using UnityEngine.XR;
 
 namespace FTFVR
 {
-    [BepInPlugin("ftf.vr", "Fears to Fathom VR", "0.2.0")]
+    [BepInPlugin("ftf.vr", "Fears to Fathom VR", "0.3.0")]
     public class Plugin : BaseUnityPlugin
     {
         internal static Plugin Instance;
@@ -109,7 +109,7 @@ namespace FTFVR
             CfgSnapAngle = Config.Bind("Turn", "SnapAngle", 30f, "Degrees per snap turn.");
             CfgSmoothTurnSpeed = Config.Bind("Turn", "SmoothSpeed", 120f, "Degrees per second for smooth turning.");
             CfgMoveDirection = Config.Bind("Move", "Direction", "Head", "Left stick forward = where you look (Head), where the left controller points (LeftHand) or where the body faces (Body).");
-            CfgLogMove = Config.Bind("Debug", "LogMove", true, "Log movement direction once a second while the stick is pushed.");
+            CfgLogMove = Config.Bind("Debug", "LogMove", false, "Log movement direction once a second while the stick is pushed.");
             CfgRenderScale = Config.Bind("Graphics", "RenderScale", 1.0f, "Eye texture resolution multiplier (1 = SteamVR's recommended size). Higher = sharper, slower.");
 #if EP4
             CfgPerformance = Config.Bind("Graphics", "Performance", "Balanced", "Original = the game's own settings; Balanced = cheaper landscape and distant shadows, hardly visible; Fast = shorter shadows, simpler trees.");
@@ -157,7 +157,7 @@ namespace FTFVR
             CfgHudDistance = Config.Bind("UI", "HudDistance", 1.0f, "Distance (m) of the HUD / menus / subtitles in front of the eyes.");
             CfgHudWidth = Config.Bind("UI", "HudWidth", 1.1f, "Width (m) of the HUD plane.");
             CfgHudHeight = Config.Bind("UI", "HudHeight", -0.05f, "Vertical offset (m) of the HUD plane.");
-            CfgLogRig = Config.Bind("Debug", "LogRig", true, "Log camera / head / hand / HUD positions every 2 s.");
+            CfgLogRig = Config.Bind("Debug", "LogRig", false, "Log camera / head / hand / HUD positions every 2 s.");
             CfgScrollSpeed = Config.Bind("UI", "ScrollSpeed", 150f, "Right stick up / down scrolls lists you point at (phone messages). Higher = faster.");
             CfgItemsInHand = Config.Bind("Items", "InHand", true, "Food / water bottle you pick up is held in a controller instead of floating in front of your face.");
 #if EP4
@@ -177,7 +177,7 @@ namespace FTFVR
             CfgHeadRadius = Config.Bind("Head", "HeadRadius", 0.12f, "Head size (metres) for the wall check.");
             CfgSurfaceDot = Config.Bind("Hands", "SurfaceDot", false, "Show a small white dot where the ray hits any surface (the yellow dot on usable things is always shown).");
             CfgBlurDim = Config.Bind("UI", "BlurDim", 0.6f, "Darkness of the panel that replaces the phone's background blur (0 = none, 1 = black).");
-            CfgDumpUI = Config.Bind("Debug", "DumpUI", true, "Write every HUD canvas's objects to the log once (to find UI problems).");
+            CfgDumpUI = Config.Bind("Debug", "DumpUI", false, "Write every HUD canvas's objects to the log once (to find UI problems).");
             CfgLogControllers = Config.Bind("Debug", "LogControllers", false, "Log controller state every second.");
 
             CfgStickMenus = Config.Bind("UI", "StickMenus", true, "Menus and dialogue answers can be picked with the left stick and pressed with A (pointing with the ray works too).");
